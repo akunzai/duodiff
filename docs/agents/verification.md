@@ -32,6 +32,10 @@ touching the terminal. A green build is not that proof.
 | Binary startup | `./target/release/duodiff --check` |
 | Interactive run | `cargo run -- <left_dir> <right_dir>` |
 
+**A flaky test gets its cause fixed.** A sleep, a retry until green, or a
+skip only hides it. Where the cause cannot be found, delete the test and say
+why in the request, so the gap is on the record rather than in the suite.
+
 The interactive run needs a real terminal. An agent confirms on-screen
 behaviour in a Herdr pane instead — see Real-terminal checks below, which
 also says when that pass is required — and falls back to the headless
