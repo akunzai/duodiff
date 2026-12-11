@@ -290,7 +290,28 @@ impl App {
             return false;
         }
         self.directory_tree.adopt(node);
+        if !self
+            .navigation
+            .is_above(ViewMode::FileDiff, ViewMode::DirectoryTree)
+        {
+            self.refresh_inline_file_diff();
+        }
         true
+    }
+
+    /// The inline panel's diff and remembered errors describe the files as
+    /// they were before a scan. Read the shown row again, keeping its diff on
+    /// screen until the new one lands; anything else the next sync reopens.
+    fn refresh_inline_file_diff(&mut self) {
+        self.inline_panel.clear_error();
+        let shown = !self.file_diff.loading().in_progress()
+            && self.file_diff.opened_row().is_some_and(|opened| {
+                self.selected_row()
+                    .is_some_and(|row| row.relative_path == opened.relative_path)
+            });
+        if !(shown && self.reload_file_diff(None).is_ok()) {
+            self.file_diff.close();
+        }
     }
 
     /// Take a progress report from background scan `generation`.
@@ -813,20 +834,28 @@ impl App {
                 }
             }
             LoadOutcome::ReloadFailed(error) => {
-                self.set_status(format!("Reload failed: {error}"), true);
+                // On the Directory Tree, a reload is the inline panel's after
+                // a scan: the panel says why, as a failed open does.
+                match opening_path.filter(|_| self.view_mode() == ViewMode::DirectoryTree) {
+                    Some(path) => {
+                        self.file_diff.close();
+                        self.inline_panel.set_error(path, error);
+                    }
+                    None => self.set_status(format!("Reload failed: {error}"), true),
+                }
             }
             LoadOutcome::OpenFailed(error) => {
-                self.navigation.remove(ViewMode::FileDiff);
                 // On the Directory Tree, an Open can only be the inline
                 // panel's background load (`BuiltinDiff` navigates to File
                 // Diff before its load lands), so the failure belongs to the
-                // row the panel tried to open.
-                if self.view_mode() == ViewMode::DirectoryTree {
-                    if let Some(path) = opening_path {
-                        self.inline_panel.set_error(path, error.clone());
-                    }
+                // row the panel tried to open. The panel shows the message,
+                // so it raises no toast.
+                let inline = self.view_mode() == ViewMode::DirectoryTree;
+                self.navigation.remove(ViewMode::FileDiff);
+                match opening_path.filter(|_| inline) {
+                    Some(path) => self.inline_panel.set_error(path, error),
+                    None => self.set_status(format!("Cannot open diff: {error}"), true),
                 }
-                self.set_status(format!("Cannot open diff: {error}"), true);
             }
         }
     }
@@ -848,7 +877,8 @@ impl App {
         }
         match self.file_diff.opened_row() {
             Some(opened) if opened.relative_path == row.relative_path => {
-                if self.file_diff.loading().in_progress() {
+                // A reload keeps the diff on screen until the new one lands.
+                if self.file_diff.loading().in_progress() && !self.file_diff.is_reloading() {
                     InlineFileDiffState::Loading
                 } else {
                     InlineFileDiffState::Ready
@@ -1615,6 +1645,87 @@ mod tests {
             PathBuf::from("sub"),
             "a tree Command must target the selected row, not a stale opened file"
         );
+    }
+
+    /// A rescan (`r`, a copy, an `E` edit) reads the shown row again,
+    /// keeping its diff on screen meanwhile, and forgets remembered errors.
+    #[test]
+    fn a_rescan_reloads_the_inline_panel_and_forgets_remembered_errors() {
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        std::fs::write(left.path().join("c.txt"), "left\n").unwrap();
+        std::fs::write(right.path().join("c.txt"), "right\n").unwrap();
+        let mut app = inline_app(left.path(), right.path());
+        app.toggle_inline_file_diff();
+        let rescan = |app: &mut App| {
+            let generation = app.scan_mut().begin();
+            let c = AlignedNode {
+                name: "c.txt".to_string(),
+                relative_path: PathBuf::from("c.txt"),
+                left: Some(file_info(false)),
+                right: Some(file_info(false)),
+                state: DiffState::DifferentSameTime,
+                ..Default::default()
+            };
+            let root = AlignedNode {
+                children: vec![c],
+                ..Default::default()
+            };
+            assert!(app.apply_scan_result(generation, root));
+            app.apply_filter();
+        };
+        rescan(&mut app);
+        app.sync_inline_file_diff();
+        app.finish_file_diff_load();
+        assert_eq!(app.inline_file_diff_state(), InlineFileDiffState::Ready);
+
+        std::fs::write(right.path().join("c.txt"), "edited\n").unwrap();
+        rescan(&mut app);
+        app.sync_inline_file_diff();
+        assert_eq!(
+            app.inline_file_diff_state(),
+            InlineFileDiffState::Ready,
+            "the old diff stays on screen while the row is read again"
+        );
+        app.finish_file_diff_load();
+        assert_eq!(app.diff().buffer(Side::Right).lines[0], "edited");
+
+        std::fs::write(right.path().join("c.txt"), [0u8, 158]).unwrap();
+        rescan(&mut app);
+        app.finish_file_diff_load();
+        assert!(matches!(
+            app.inline_file_diff_state(),
+            InlineFileDiffState::Unsupported(_)
+        ));
+        assert_eq!(app.status_toast(), None, "the panel says why");
+
+        std::fs::write(right.path().join("c.txt"), "text again\n").unwrap();
+        rescan(&mut app);
+        app.sync_inline_file_diff();
+        app.finish_file_diff_load();
+        assert_eq!(app.inline_file_diff_state(), InlineFileDiffState::Ready);
+    }
+
+    /// The inline panel shows why a row cannot open, so no toast repeats it.
+    #[test]
+    fn a_failed_inline_open_raises_no_toast() {
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        std::fs::write(left.path().join("bin.dat"), [0u8, 159]).unwrap();
+        std::fs::write(right.path().join("bin.dat"), [0u8, 158]).unwrap();
+        let mut app = inline_app(left.path(), right.path());
+        app.directory_tree_mut()
+            .set_flat_rows(vec![file_row("bin.dat")]);
+        app.apply_filter();
+        app.toggle_inline_file_diff();
+        app.sync_inline_file_diff();
+        app.finish_file_diff_load();
+
+        assert!(matches!(
+            app.inline_file_diff_state(),
+            InlineFileDiffState::Unsupported(_)
+        ));
+        assert_eq!(app.status_toast(), None);
     }
 
     fn compared_row_path(app: &App) -> PathBuf {
