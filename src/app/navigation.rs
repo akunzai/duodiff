@@ -44,6 +44,16 @@ impl Navigation {
             .map(|index| self.screens[index])
     }
 
+    /// Whether `screen` is open above `other`: shown, or below only Screens
+    /// opened from it. `false` when `screen` is not open.
+    pub(crate) fn is_above(&self, screen: ViewMode, other: ViewMode) -> bool {
+        let position = |wanted| self.screens.iter().position(|&open| open == wanted);
+        match (position(screen), position(other)) {
+            (Some(upper), Some(lower)) => upper > lower,
+            (upper, _) => upper.is_some(),
+        }
+    }
+
     /// Take `screen` off the way back, showing the one below it if it was
     /// shown — for a Screen that could not open. The last Screen stays.
     pub(crate) fn remove(&mut self, screen: ViewMode) {
@@ -86,6 +96,20 @@ mod tests {
             walk_back(navigation),
             vec![Help, ConfigMenu, FileDiff, DirectoryTree]
         );
+    }
+
+    #[test]
+    fn is_above_follows_the_order_screens_were_opened() {
+        let mut navigation = Navigation::starting_on(DirectoryTree);
+        assert!(!navigation.is_above(FileDiff, DirectoryTree), "not open");
+        navigation.open(FileDiff);
+        navigation.open(Help);
+        assert!(navigation.is_above(FileDiff, DirectoryTree), "under Help");
+        navigation.back();
+        navigation.back();
+        assert!(!navigation.is_above(FileDiff, DirectoryTree), "closed");
+        let two_files = Navigation::starting_on(FileDiff);
+        assert!(two_files.is_above(FileDiff, DirectoryTree), "no tree");
     }
 
     #[test]
