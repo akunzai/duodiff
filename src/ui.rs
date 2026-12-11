@@ -2812,12 +2812,14 @@ mod tests {
             crate::app::ConfirmChoice {
                 key: 's',
                 label: "Save".to_string(),
-                action: crate::app::ConfirmAction::SaveStagedThenLeave,
+                action: crate::app::ConfirmAction::SaveStagedThen(crate::app::AfterStaged::Leave),
             },
             crate::app::ConfirmChoice {
                 key: 'd',
                 label: "Discard".to_string(),
-                action: crate::app::ConfirmAction::DiscardStagedThenLeave,
+                action: crate::app::ConfirmAction::DiscardStagedThen(
+                    crate::app::AfterStaged::Leave,
+                ),
             },
             crate::app::ConfirmChoice {
                 key: 'c',
@@ -3118,19 +3120,19 @@ mod tests {
         let mut terminal = Terminal::new(backend).unwrap();
         let method = crate::upgrade::InstallMethod::Standalone;
         let keymap = crate::keymap::sample_remapped_keymap();
+        let lines =
+            crate::help::topic_lines(crate::app::HelpTopic::DirectoryTree, None, &method, &keymap);
+        // Scrolled to the Actions section, so its copy lines are on screen.
+        let actions = lines
+            .iter()
+            .position(|line| matches!(line, crate::help::HelpLine::Text(text) if text == "Actions"))
+            .expect("an Actions section");
         let view = HelpView {
             topic: HelpTopicView::DirectoryTree,
-            lines: crate::help::topic_lines(
-                crate::app::HelpTopic::DirectoryTree,
-                None,
-                &method,
-                &keymap,
-            ),
+            lines,
             index_open: false,
             index_sel: 0,
-            // Scrolled past Navigation/Row states/Row shape/Scale so the
-            // Actions section's copy lines are on screen.
-            scroll: 35,
+            scroll: u16::try_from(actions).unwrap(),
             theme: Theme::DARK,
             keymap: &keymap,
         };

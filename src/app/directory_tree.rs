@@ -471,6 +471,34 @@ impl DirectoryTreeState {
         true
     }
 
+    /// Select `path`, expanding the directories above it and clearing a
+    /// filter that hides it. False when the tree has no such row.
+    pub(crate) fn reveal(&mut self, path: &Path) -> bool {
+        for ancestor in path
+            .ancestors()
+            .skip(1)
+            .take_while(|p| !p.as_os_str().is_empty())
+        {
+            self.set_expanded(ancestor, true);
+        }
+        self.refresh();
+        let find = |tree: &Self| tree.rows.iter().position(|row| row.relative_path == path);
+        let idx = match find(self) {
+            Some(idx) => Some(idx),
+            None if self.is_filtering() => {
+                self.clear();
+                find(self)
+            }
+            None => None,
+        };
+        let Some(idx) = idx else {
+            return false;
+        };
+        self.select_row_at(idx);
+        self.adjust_scroll(self.visible_height);
+        true
+    }
+
     /// Record a tree click at `idx` for double-click detection (400ms window).
     /// Returns `true` if this click is a double-click on the same index.
     pub(crate) fn note_click(&mut self, idx: usize) -> bool {

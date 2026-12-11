@@ -59,7 +59,13 @@ impl Commands {
         // Whatever the answer, the question is settled: the dialog closes and
         // its approval is spent.
         let pending = self.pending.take();
+        let gate = self.staged_gate.take();
         app.dismiss_confirm();
+        // Staying put on a row change means selecting the edits' row again;
+        // left elsewhere, the question would only come straight back.
+        if action == app::ConfirmAction::Cancel && gate == Some(app::AfterStaged::ChangeRow) {
+            app.return_to_staged_row();
+        }
         let direction = match action {
             app::ConfirmAction::CopyLeftToRight => Some(app::CopyDirection::LeftToRight),
             app::ConfirmAction::CopyRightToLeft => Some(app::CopyDirection::RightToLeft),
@@ -103,12 +109,11 @@ impl Commands {
     /// the plan the answer matched through [`copy_planned`].
     fn run_approved(&mut self, app: &mut App, action: app::ConfirmAction) -> Outcome {
         match action {
-            app::ConfirmAction::SaveStaged => self.save_staged(app, false),
-            app::ConfirmAction::SaveStagedThenLeave => self.save_staged(app, true),
-            app::ConfirmAction::DiscardStagedThenLeave => {
+            app::ConfirmAction::SaveStaged => self.save_staged(app, None),
+            app::ConfirmAction::SaveStagedThen(after) => self.save_staged(app, Some(after)),
+            app::ConfirmAction::DiscardStagedThen(after) => {
                 app.discard_staged();
-                app.leave_file_diff();
-                Outcome::Completed
+                continue_after(app, after)
             }
             app::ConfirmAction::ReloadDiscardStaged => {
                 match app.reload_file_diff(Some("Reloaded from disk; staged changes discarded")) {
@@ -126,26 +131,59 @@ impl Commands {
     ///
     /// A conflict writes nothing and asks again, naming the paths that moved:
     /// it is the one effect that answers with another question. `then_leave`
-    /// only returns to the tree once the write actually succeeded (Issue #235).
-    fn save_staged(&mut self, app: &mut App, then_leave: bool) -> Outcome {
+    /// carries on with what a gate held back only once the write actually
+    /// succeeded (Issue #235).
+    fn save_staged(&mut self, app: &mut App, then: Option<app::AfterStaged>) -> Outcome {
         match app.save_staged() {
             Ok(app::StagedSave::Written) => {
-                if then_leave {
-                    app.leave_file_diff();
-                }
+                let outcome = then.map_or(Outcome::Completed, |after| continue_after(app, after));
                 app.request_rescan();
-                Outcome::Message {
-                    text: "Saved staged changes".to_string(),
+                match outcome {
+                    Outcome::Completed => Outcome::Message {
+                        text: "Saved staged changes".to_string(),
+                    },
+                    outcome => outcome,
                 }
             }
             Ok(app::StagedSave::Conflicted(paths)) => {
-                self.confirm(app, save_conflict_prompt(&paths))
+                let outcome = self.confirm(app, save_conflict_prompt(&paths, then));
+                self.staged_gate = then;
+                outcome
             }
             Err(error) => Outcome::Failed {
                 message: format!("Save failed: {error}"),
             },
         }
     }
+}
+
+/// Carry on with what a staged-changes gate held back, its edits now saved
+/// or discarded.
+fn continue_after(app: &mut App, after: app::AfterStaged) -> Outcome {
+    match after {
+        app::AfterStaged::Leave => app.leave_file_diff(),
+        // The next sync opens the row the selection moved to.
+        app::AfterStaged::ChangeRow => app.close_inline_session(),
+        app::AfterStaged::HidePanel => {
+            app.close_inline_session();
+            app.toggle_inline_file_diff();
+            return Outcome::Message {
+                text: "Inline File Diff panel hidden".to_string(),
+            };
+        }
+        app::AfterStaged::Quit => {
+            app.request_quit();
+            return Outcome::ExitRequested;
+        }
+        app::AfterStaged::SwapPaths => {
+            app.swap_paths();
+            app.request_rescan();
+            return Outcome::Message {
+                text: "Swapped left ↔ right".to_string(),
+            };
+        }
+    }
+    Outcome::Completed
 }
 
 fn reload_failed(error: String) -> Outcome {

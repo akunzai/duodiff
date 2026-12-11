@@ -108,7 +108,9 @@ Navigation
                  panel while it is shown (Shift+Tab: backward)
   {focus_left_right}jump focus directly to the left / right pane
   {focus_inline}focus the inline File Diff panel; it then answers the
-                 File Diff keys, and Esc returns to the tree
+                 File Diff keys, and Esc returns to the tree. With
+                 staged changes there, leaving the row, hiding the panel,
+                 quitting, or swapping asks first (save / discard / cancel)
   {other_pane}move the other pane down / up: the panel from a tree
                  pane, the tree from the panel
 

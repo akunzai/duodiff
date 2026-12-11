@@ -279,6 +279,19 @@ impl App {
         }
     }
 
+    /// The pair File Diff's session reads and writes: the row it opened, or
+    /// else the Compared pair. A save writes here even when the tree
+    /// selection has moved on, as it has when a row change asks to save first.
+    pub(crate) fn session_pair(&self) -> Option<ComparedPair<'_>> {
+        match (&self.file_pair, self.file_diff.opened_row()) {
+            (None, Some(row)) => Some(ComparedPair::Row {
+                row,
+                roots: self.roots.as_ref().map(|root| root.path.as_path()),
+            }),
+            _ => self.compared_pair(),
+        }
+    }
+
     /// Plan an external diff of the Compared pair with the tool the settings
     /// pick from those detected at startup, or say why it cannot run. The gate
     /// and the launch read the same plan, so a tool the gate offered is the
@@ -332,7 +345,9 @@ impl App {
         if !pair.is_writable(destination) {
             return Err(CopyRefusal::ReadOnly);
         }
-        if self.view_mode() == ViewMode::FileDiff && self.diff().is_dirty() {
+        if (self.view_mode() == ViewMode::FileDiff || self.has_staged_session())
+            && self.diff().is_dirty()
+        {
             return Err(CopyRefusal::StagedChangesUnsaved);
         }
         let target = match pair {
