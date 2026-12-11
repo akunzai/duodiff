@@ -863,9 +863,7 @@ impl App {
 
     /// Keep the inline File Diff panel's session matching the selected
     /// Directory Tree row: start a background load for a newly selected
-    /// file, and close the session for a directory row or no selection —
-    /// so [`App::compared_pair`], and the tree Commands built on it, never
-    /// target a row the selection has moved away from.
+    /// file, and close the session for a directory row or no selection.
     pub(crate) fn sync_inline_file_diff(&mut self) {
         if !self.inline_panel.is_enabled() || self.view_mode() != ViewMode::DirectoryTree {
             return;
@@ -1577,12 +1575,9 @@ mod tests {
         assert!(message.contains("binary"), "{message}");
     }
 
-    /// **Fix for PR #433 review, item 1.** `compared_pair()` prefers
-    /// `file_diff.opened_row()` over the selected row, so once the inline
-    /// panel has opened a file, a tree Command must not keep targeting it
-    /// after the selection moves on — `sync_inline_file_diff` closes the
-    /// session for a directory row (or no selection) instead of leaving it
-    /// open on the old row.
+    /// **Fix for PR #433 review, item 1.** Once the inline panel has opened
+    /// a file, a tree Command must not keep targeting it after the selection
+    /// moves on to a directory row.
     #[test]
     fn inline_panel_closes_the_session_so_tree_commands_target_the_selected_row() {
         let left = tempfile::tempdir().unwrap();
@@ -1620,6 +1615,65 @@ mod tests {
             PathBuf::from("sub"),
             "a tree Command must target the selected row, not a stale opened file"
         );
+    }
+
+    fn compared_row_path(app: &App) -> PathBuf {
+        let Some(ComparedPair::Row { row, .. }) = app.compared_pair() else {
+            panic!("expected a Row pair");
+        };
+        row.relative_path.clone()
+    }
+
+    /// Hiding the panel stops syncing, so the session stays open on the
+    /// row it last showed; a tree Command must still target the selection.
+    #[test]
+    fn a_tree_command_targets_the_selected_row_after_the_panel_is_hidden() {
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        for name in ["c.txt", "d.txt"] {
+            std::fs::write(left.path().join(name), "left\n").unwrap();
+            std::fs::write(right.path().join(name), "right\n").unwrap();
+        }
+        let mut app = inline_app(left.path(), right.path());
+        app.directory_tree_mut()
+            .set_flat_rows(vec![file_row("c.txt"), file_row("d.txt")]);
+        app.apply_filter();
+        app.toggle_inline_file_diff();
+        app.sync_inline_file_diff();
+        app.finish_file_diff_load();
+
+        app.toggle_inline_file_diff();
+        app.directory_tree_mut().set_selected_idx(1);
+        app.sync_inline_file_diff();
+
+        assert_eq!(compared_row_path(&app), PathBuf::from("d.txt"));
+    }
+
+    /// Back on a row whose open failed before, sync keeps the remembered
+    /// error and leaves the session on the row whose load is still pending;
+    /// a tree Command must still target the selection.
+    #[test]
+    fn a_tree_command_targets_a_remembered_error_row_while_another_load_is_pending() {
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        std::fs::write(left.path().join("a.txt"), "left\n").unwrap();
+        std::fs::write(right.path().join("a.txt"), "right\n").unwrap();
+        std::fs::write(left.path().join("bin.dat"), [0u8, 159]).unwrap();
+        std::fs::write(right.path().join("bin.dat"), [0u8, 158]).unwrap();
+        let mut app = inline_app(left.path(), right.path());
+        app.directory_tree_mut()
+            .set_flat_rows(vec![file_row("bin.dat"), file_row("a.txt")]);
+        app.apply_filter();
+        app.toggle_inline_file_diff();
+        app.sync_inline_file_diff();
+        app.finish_file_diff_load();
+
+        app.directory_tree_mut().set_selected_idx(1);
+        app.sync_inline_file_diff();
+        app.directory_tree_mut().set_selected_idx(0);
+        app.sync_inline_file_diff();
+
+        assert_eq!(compared_row_path(&app), PathBuf::from("bin.dat"));
     }
 
     /// **Fix for PR #433 review, item 2.** `FileDiffSession::finish` clears
