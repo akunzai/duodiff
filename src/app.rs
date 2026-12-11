@@ -49,16 +49,30 @@ pub enum ConfirmAction {
     CopyRightToLeft,
     /// Write every dirty working buffer, keeping the File Diff session open.
     SaveStaged,
-    /// Write every dirty working buffer, then return to the Directory Tree —
-    /// only if the write succeeds.
-    SaveStagedThenLeave,
-    /// Throw the staged edits away and return to the Directory Tree.
-    DiscardStagedThenLeave,
+    /// Write every dirty working buffer, then carry on with what the gate held
+    /// back — only if the write succeeds.
+    SaveStagedThen(AfterStaged),
+    /// Throw the staged edits away, then carry on with what the gate held back.
+    DiscardStagedThen(AfterStaged),
     /// Re-read both sides from disk, discarding the staged edits. The only way
     /// forward when the files changed underneath the session.
     ReloadDiscardStaged,
     /// Close the dialog and do nothing.
     Cancel,
+}
+
+/// What a staged-changes gate held back, to carry on with once the edits are
+/// saved or discarded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AfterStaged {
+    /// Leave full-screen File Diff.
+    Leave,
+    /// Let the inline panel follow the Directory Tree's new selection.
+    ChangeRow,
+    /// Hide the inline panel.
+    HidePanel,
+    Quit,
+    SwapPaths,
 }
 
 /// The result of writing the staged sides.
@@ -746,7 +760,7 @@ impl App {
     ///
     /// `Err` only when there is no pair to read.
     pub(crate) fn reload_file_diff(&mut self, message: Option<&str>) -> Result<(), String> {
-        let sources = self.compared_pair().ok_or("no file selected")?.sources();
+        let sources = self.session_pair().ok_or("no file selected")?.sources();
         let hint = self.external_diff_hint();
         self.file_diff
             .reload(sources, hint, message.map(str::to_string));
@@ -922,6 +936,11 @@ impl App {
         if !self.inline_panel.is_enabled() || self.view_mode() != ViewMode::DirectoryTree {
             return;
         }
+        // Staged edits wait for the row-change gate (`Commands`); nothing
+        // here closes the session under them.
+        if self.has_staged_session() {
+            return;
+        }
         let Some(row) = self.selected_row().cloned() else {
             self.close_inline_session();
             return;
@@ -954,10 +973,60 @@ impl App {
 
     /// Close the shared `FileDiffSession` if it is open, so it cannot keep
     /// answering for a row the Directory Tree selection has moved away from.
-    fn close_inline_session(&mut self) {
+    pub(crate) fn close_inline_session(&mut self) {
         if self.file_diff.opened_row().is_some() {
             self.file_diff.close();
             self.inline_panel.clear_error();
+            self.inline_panel.clear_declined();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn opened_relative_path(&self) -> Option<PathBuf> {
+        self.file_diff
+            .opened_row()
+            .map(|row| row.relative_path.clone())
+    }
+
+    /// Whether File Diff's session, opened from the Directory Tree, holds
+    /// staged edits that are not written yet.
+    pub(crate) fn has_staged_session(&self) -> bool {
+        self.file_pair.is_none()
+            && self.file_diff.opened_row().is_some()
+            && self.file_diff.content().is_dirty()
+    }
+
+    /// Whether the Directory Tree selection has left the row whose staged
+    /// edits the inline panel holds, so the panel must ask before following
+    /// it. Not while the filter is being typed, nor again for a selection the
+    /// user already declined to leave the edits for.
+    pub(crate) fn inline_row_change_pending(&self) -> bool {
+        if self.view_mode() != ViewMode::DirectoryTree
+            || self.directory_tree.active()
+            || !self.has_staged_session()
+        {
+            return false;
+        }
+        let selected = self.selected_row().map(|row| row.relative_path.clone());
+        let opened = self.file_diff.opened_row().map(|row| &row.relative_path);
+        selected.as_ref() != opened && !self.inline_panel.declined(selected.as_deref())
+    }
+
+    /// Cancel a row change: select the row with the staged edits again,
+    /// clearing a filter or expanding directories that hide it. A row a
+    /// rescan removed cannot be selected, so the current selection is
+    /// remembered as declined instead, and not asked about again.
+    pub(crate) fn return_to_staged_row(&mut self) {
+        let Some(path) = self
+            .file_diff
+            .opened_row()
+            .map(|row| row.relative_path.clone())
+        else {
+            return;
+        };
+        if !self.directory_tree.reveal(&path) {
+            let selected = self.selected_row().map(|row| row.relative_path.clone());
+            self.inline_panel.decline(selected);
         }
     }
 
@@ -1160,7 +1229,7 @@ impl App {
 
     /// Absolute destination paths a save would write, left side first.
     pub fn staged_save_targets(&self) -> Vec<PathBuf> {
-        match self.compared_pair() {
+        match self.session_pair() {
             Some(pair) => self.file_diff.save_targets(&pair.sources()),
             None => Vec::new(),
         }
@@ -1172,7 +1241,7 @@ impl App {
         if !self.diff().is_dirty() {
             return Ok(StagedSave::Written);
         }
-        let Some(sources) = self.compared_pair().map(|pair| pair.sources()) else {
+        let Some(sources) = self.session_pair().map(|pair| pair.sources()) else {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "no file selected",

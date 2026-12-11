@@ -171,6 +171,9 @@ pub struct Commands {
     /// What the confirm dialog on screen is asking about. Set and cleared
     /// together with `App`'s modal, so the two never disagree.
     pending: Option<confirm::Pending>,
+    /// What a staged-changes question on screen holds back, so any Cancel —
+    /// its button, Esc, or the close glyph — can settle it.
+    staged_gate: Option<app::AfterStaged>,
 }
 
 /// Where a Command hands the terminal to an external diff tool or editor.
@@ -203,11 +206,36 @@ where
 
 impl Commands {
     pub fn new(tx: tokio::sync::mpsc::Sender<AppEvent>) -> Self {
-        Self { tx, pending: None }
+        Self {
+            tx,
+            pending: None,
+            staged_gate: None,
+        }
     }
 
     pub fn inventory(&self, app: &App) -> Vec<CommandEntry> {
         inventory_entries(app)
+    }
+
+    /// Before the inline panel follows the Directory Tree's selection, ask
+    /// what to do with staged edits on the row it is leaving (ADR-0008).
+    /// Called once per main-loop pass; a question already open waits.
+    pub fn sync_inline_file_diff(&mut self, app: &mut App) {
+        if app.confirm_modal().is_some() {
+            return;
+        }
+        if app.inline_row_change_pending() {
+            self.ask_staged(app, app::AfterStaged::ChangeRow);
+            return;
+        }
+        app.sync_inline_file_diff();
+    }
+
+    /// Ask to save or discard staged edits before `after`, or to stay.
+    fn ask_staged(&mut self, app: &mut App, after: app::AfterStaged) -> Outcome {
+        let outcome = self.confirm(app, staged_close_prompt(app, after));
+        self.staged_gate = Some(after);
+        outcome
     }
 
     pub fn execute(
@@ -277,6 +305,9 @@ impl Commands {
                     };
                 }
             }
+            Command::SwapPaths if app.has_staged_session() => {
+                outcome = self.ask_staged(app, app::AfterStaged::SwapPaths);
+            }
             Command::SwapPaths => {
                 app.swap_paths();
                 app.request_rescan();
@@ -291,6 +322,9 @@ impl Commands {
             Command::Config => app.open_config(),
             Command::Help => app.open_help(),
             Command::Filter => app.directory_tree_mut().open(),
+            Command::Quit if app.has_staged_session() => {
+                outcome = self.ask_staged(app, app::AfterStaged::Quit);
+            }
             Command::Quit => {
                 app.request_quit();
                 return Ok(Outcome::ExitRequested);
@@ -366,7 +400,7 @@ impl Commands {
                         // Back while a reload reads cancels the reload alone:
                         // what File Diff shows, staged edits included, stays.
                     } else if app.diff().is_dirty() && !app.file_diff_returns_to_inline_panel() {
-                        outcome = self.confirm(app, staged_exit_prompt(app));
+                        outcome = self.ask_staged(app, app::AfterStaged::Leave);
                     } else {
                         app.leave_file_diff();
                     }
@@ -374,6 +408,11 @@ impl Commands {
                 app::ViewMode::ConfigMenu => app.close_config(),
                 _ => app.close_help(),
             },
+            Command::ToggleInlinePanel
+                if app.inline_file_diff_enabled() && app.has_staged_session() =>
+            {
+                outcome = self.ask_staged(app, app::AfterStaged::HidePanel);
+            }
             Command::ToggleInlinePanel => {
                 let enabled = app.toggle_inline_file_diff();
                 outcome = Outcome::Message {
@@ -582,8 +621,9 @@ fn staged_save_prompt(app: &App) -> app::ConfirmModal {
     }
 }
 
-/// The dirty gate on the way out of a File Diff: save, discard, or stay.
-fn staged_exit_prompt(app: &App) -> app::ConfirmModal {
+/// The dirty gate before `after` would close File Diff's session: save,
+/// discard, or stay.
+fn staged_close_prompt(app: &App, after: app::AfterStaged) -> app::ConfirmModal {
     app::ConfirmModal {
         title: "Staged changes not saved".to_string(),
         headline: "This file diff has staged changes that are not written yet.".to_string(),
@@ -592,12 +632,12 @@ fn staged_exit_prompt(app: &App) -> app::ConfirmModal {
             app::ConfirmChoice {
                 key: 's',
                 label: "Save".to_string(),
-                action: app::ConfirmAction::SaveStagedThenLeave,
+                action: app::ConfirmAction::SaveStagedThen(after),
             },
             app::ConfirmChoice {
                 key: 'd',
                 label: "Discard".to_string(),
-                action: app::ConfirmAction::DiscardStagedThenLeave,
+                action: app::ConfirmAction::DiscardStagedThen(after),
             },
             app::ConfirmChoice {
                 key: 'c',
@@ -609,21 +649,33 @@ fn staged_exit_prompt(app: &App) -> app::ConfirmModal {
 }
 
 /// The only two ways out of a save conflict. Force-overwrite is deliberately
-/// not on the menu (Issue #235).
-fn save_conflict_prompt(conflicted: &[std::path::PathBuf]) -> app::ConfirmModal {
+/// not on the menu (Issue #235). A save that a gate asked for discards and
+/// carries on with what it held back; Cancel abandons that too.
+fn save_conflict_prompt(
+    conflicted: &[std::path::PathBuf],
+    then: Option<app::AfterStaged>,
+) -> app::ConfirmModal {
     let mut lines = staged_target_lines(conflicted);
     lines.push(String::new());
     lines.push("Saving would overwrite those changes.".to_string());
+    let way_out = match then {
+        Some(after) => app::ConfirmChoice {
+            key: 'd',
+            label: "Discard staged changes and continue".to_string(),
+            action: app::ConfirmAction::DiscardStagedThen(after),
+        },
+        None => app::ConfirmChoice {
+            key: 'r',
+            label: "Reload, discarding staged changes".to_string(),
+            action: app::ConfirmAction::ReloadDiscardStaged,
+        },
+    };
     app::ConfirmModal {
         title: "Files changed on disk".to_string(),
         headline: "These files changed on disk since this diff was opened:".to_string(),
         lines,
         choices: vec![
-            app::ConfirmChoice {
-                key: 'r',
-                label: "Reload, discarding staged changes".to_string(),
-                action: app::ConfirmAction::ReloadDiscardStaged,
-            },
+            way_out,
             app::ConfirmChoice {
                 key: 'c',
                 label: "Cancel".to_string(),
@@ -2054,8 +2106,16 @@ mod tests {
         assert_eq!(
             choices(&modal),
             vec![
-                ('s', "Save", app::ConfirmAction::SaveStagedThenLeave),
-                ('d', "Discard", app::ConfirmAction::DiscardStagedThenLeave),
+                (
+                    's',
+                    "Save",
+                    app::ConfirmAction::SaveStagedThen(crate::app::AfterStaged::Leave)
+                ),
+                (
+                    'd',
+                    "Discard",
+                    app::ConfirmAction::DiscardStagedThen(crate::app::AfterStaged::Leave)
+                ),
                 ('c', "Cancel", app::ConfirmAction::Cancel),
             ]
         );
@@ -2169,7 +2229,9 @@ mod tests {
         );
 
         assert_eq!(
-            harness.answer(app::ConfirmAction::DiscardStagedThenLeave),
+            harness.answer(app::ConfirmAction::DiscardStagedThen(
+                crate::app::AfterStaged::Leave
+            )),
             Outcome::Completed
         );
         assert_eq!(harness.app.view_mode(), ViewMode::DirectoryTree);
@@ -2823,5 +2885,215 @@ mod tests {
 
         assert_eq!(harness.reason_for(Command::Refresh), None);
         assert_eq!(harness.reason_for(Command::BuiltinDiff), None);
+    }
+
+    /// [`inline_panel_harness`] with `a.txt`'s change block staged to the
+    /// right in the focused panel.
+    fn staged_inline_harness() -> (Harness, tempfile::TempDir, tempfile::TempDir) {
+        let (mut harness, left, right) = inline_panel_harness();
+        harness.run(Command::FocusInlinePanel);
+        harness.run(Command::ToggleFullDiff);
+        harness.app.diff_mut().set_scroll(1);
+        assert!(matches!(
+            harness.run(Command::StageLeftToRight),
+            Outcome::Message { .. }
+        ));
+        assert!(harness.app.has_staged_session());
+        (harness, left, right)
+    }
+
+    /// Move the selection to `name` the way a key would, then run the
+    /// main loop's sync, which may ask first.
+    fn move_to(harness: &mut Harness, name: &str) {
+        let idx = (0..harness.app.directory_tree().rows().len())
+            .find(|&idx| harness.app.directory_tree().rows()[idx].relative_path == Path::new(name))
+            .unwrap_or_else(|| panic!("no row {name}"));
+        harness.app.directory_tree_mut().set_selected_idx(idx);
+        loop_sync(harness);
+    }
+
+    fn loop_sync(harness: &mut Harness) {
+        harness.commands.sync_inline_file_diff(&mut harness.app);
+        if harness.app.diff_loading().in_progress() {
+            harness.finish_file_diff();
+        }
+    }
+
+    /// The row File Diff's session has open.
+    fn opened(harness: &Harness) -> Option<PathBuf> {
+        harness.app.opened_relative_path()
+    }
+
+    #[test]
+    fn leaving_a_staged_row_asks_and_save_writes_the_row_it_left() {
+        let (mut harness, _left, right) = staged_inline_harness();
+        move_to(&mut harness, "c.txt");
+        let modal = prompt(&harness);
+        assert_eq!(modal.title, "Staged changes not saved");
+        assert!(modal.lines[0].ends_with("a.txt"), "{:?}", modal.lines);
+
+        harness.answer(app::ConfirmAction::SaveStagedThen(
+            app::AfterStaged::ChangeRow,
+        ));
+        assert_eq!(
+            std::fs::read_to_string(right.path().join("a.txt")).unwrap(),
+            "keep\nleft-line\n",
+            "saved into the row it left"
+        );
+        assert_eq!(
+            std::fs::read_to_string(right.path().join("c.txt")).unwrap(),
+            "keep\nright-line\n",
+            "not into the row selected"
+        );
+        loop_sync(&mut harness);
+        assert!(harness.app.confirm_modal().is_none());
+        assert_eq!(opened(&harness), Some("c.txt".into()));
+    }
+
+    #[test]
+    fn discarding_on_a_row_change_drops_the_edits_and_follows_the_selection() {
+        let (mut harness, _left, right) = staged_inline_harness();
+        move_to(&mut harness, "c.txt");
+        harness.answer(app::ConfirmAction::DiscardStagedThen(
+            app::AfterStaged::ChangeRow,
+        ));
+        loop_sync(&mut harness);
+        assert!(!harness.app.diff().is_dirty());
+        assert_eq!(opened(&harness), Some("c.txt".into()));
+        assert_eq!(
+            std::fs::read_to_string(right.path().join("a.txt")).unwrap(),
+            "keep\nright-line\n"
+        );
+    }
+
+    #[test]
+    fn cancelling_a_row_change_selects_the_staged_row_again() {
+        let (mut harness, _left, _right) = staged_inline_harness();
+        move_to(&mut harness, "c.txt");
+        harness.answer(app::ConfirmAction::Cancel);
+        loop_sync(&mut harness);
+        assert!(harness.app.confirm_modal().is_none(), "not asked again");
+        assert_eq!(harness.app.selected_relative_path(), Some("a.txt".into()));
+        assert!(harness.app.diff().is_dirty());
+    }
+
+    /// PR #433 review, item 3: a filter that hides the staged row cannot
+    /// trap Cancel in a loop; Cancel clears it to show the row again.
+    #[test]
+    fn cancel_holds_when_a_filter_hides_the_staged_row() {
+        let (mut harness, _left, _right) = staged_inline_harness();
+        harness.app.directory_tree_mut().set_pattern("c.txt");
+        harness.app.apply_filter();
+        loop_sync(&mut harness);
+        assert!(harness.app.confirm_modal().is_some());
+
+        harness.answer(app::ConfirmAction::Cancel);
+        loop_sync(&mut harness);
+        assert!(harness.app.confirm_modal().is_none(), "not asked again");
+        assert_eq!(harness.app.selected_relative_path(), Some("a.txt".into()));
+        assert!(harness.app.directory_tree().pattern().is_empty());
+        assert!(harness.app.diff().is_dirty());
+    }
+
+    /// PR #433 review, item 4: on a save conflict, Discard carries on with
+    /// the held row change and Cancel abandons it.
+    #[test]
+    fn a_save_conflict_on_a_row_change_discards_and_continues_or_cancels() {
+        for discard in [true, false] {
+            let (mut harness, _left, right) = staged_inline_harness();
+            std::fs::write(right.path().join("a.txt"), "changed elsewhere\n").unwrap();
+            move_to(&mut harness, "c.txt");
+            harness.answer(app::ConfirmAction::SaveStagedThen(
+                app::AfterStaged::ChangeRow,
+            ));
+            let modal = prompt(&harness);
+            assert_eq!(modal.title, "Files changed on disk");
+            assert_eq!(
+                choices(&modal),
+                [
+                    (
+                        'd',
+                        "Discard staged changes and continue",
+                        app::ConfirmAction::DiscardStagedThen(app::AfterStaged::ChangeRow)
+                    ),
+                    ('c', "Cancel", app::ConfirmAction::Cancel),
+                ]
+            );
+            let answer = if discard {
+                modal.choices[0].action.clone()
+            } else {
+                app::ConfirmAction::Cancel
+            };
+            harness.answer(answer);
+            loop_sync(&mut harness);
+            assert!(harness.app.confirm_modal().is_none());
+            let expected = if discard { "c.txt" } else { "a.txt" };
+            assert_eq!(harness.app.selected_relative_path(), Some(expected.into()));
+            assert_eq!(harness.app.diff().is_dirty(), !discard);
+            assert_eq!(
+                std::fs::read_to_string(right.path().join("a.txt")).unwrap(),
+                "changed elsewhere\n",
+                "never overwritten"
+            );
+        }
+    }
+
+    #[test]
+    fn hiding_quitting_and_swapping_ask_first_while_edits_are_staged() {
+        for (command, after) in [
+            (Command::ToggleInlinePanel, app::AfterStaged::HidePanel),
+            (Command::Quit, app::AfterStaged::Quit),
+            (Command::SwapPaths, app::AfterStaged::SwapPaths),
+        ] {
+            let (mut harness, _left, _right) = staged_inline_harness();
+            harness.run(Command::FocusLeft);
+            let modal = harness.ask(command);
+            assert_eq!(
+                modal.choices[1].action,
+                app::ConfirmAction::DiscardStagedThen(after)
+            );
+            harness.answer(app::ConfirmAction::Cancel);
+            assert!(harness.app.diff().is_dirty(), "{command:?}: kept");
+            assert!(!harness.app.should_quit());
+            assert!(harness.app.inline_file_diff_enabled());
+
+            harness.ask(command);
+            let outcome = harness.answer(app::ConfirmAction::DiscardStagedThen(after));
+            assert!(!harness.app.diff().is_dirty(), "{command:?}: discarded");
+            match after {
+                app::AfterStaged::HidePanel => {
+                    assert!(!harness.app.inline_file_diff_enabled())
+                }
+                app::AfterStaged::Quit => assert_eq!(outcome, Outcome::ExitRequested),
+                _ => assert_eq!(
+                    outcome,
+                    Outcome::Message {
+                        text: "Swapped left ↔ right".into()
+                    }
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn tree_copies_wait_for_staged_edits_and_rescans_keep_them() {
+        let (mut harness, _left, _right) = staged_inline_harness();
+        harness.run(Command::FocusLeft);
+        assert!(harness
+            .reason_for(Command::CopyLeftToRight)
+            .is_some_and(|reason| reason.contains("staged")));
+
+        let generation = harness.app.scan_mut().begin();
+        harness.app.apply_scan_result(
+            generation,
+            scanned(vec![
+                differing_node("a.txt"),
+                entry_node("b", true, Vec::new()),
+                differing_node("c.txt"),
+            ]),
+        );
+        loop_sync(&mut harness);
+        assert!(harness.app.diff().is_dirty());
+        assert!(harness.app.confirm_modal().is_none());
     }
 }

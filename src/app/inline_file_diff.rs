@@ -40,6 +40,10 @@ pub(crate) struct InlineFileDiffPanel {
     /// row: `FileDiffSession` forgets the row once an open fails (ADR-0007),
     /// so this is captured before that happens.
     error: Option<(PathBuf, String)>,
+    /// A selection the user chose to stay on rather than leave staged edits
+    /// for, when their row could not be selected again (`None` inside: no
+    /// selection). Not asked about again until the session closes.
+    declined: Option<Option<PathBuf>>,
 }
 
 impl InlineFileDiffPanel {
@@ -82,5 +86,19 @@ impl InlineFileDiffPanel {
 
     pub(crate) fn clear_error(&mut self) {
         self.error = None;
+    }
+
+    pub(crate) fn declined(&self, selected: Option<&Path>) -> bool {
+        self.declined
+            .as_ref()
+            .is_some_and(|declined| declined.as_deref() == selected)
+    }
+
+    pub(crate) fn decline(&mut self, selected: Option<PathBuf>) {
+        self.declined = Some(selected);
+    }
+
+    pub(crate) fn clear_declined(&mut self) {
+        self.declined = None;
     }
 }
