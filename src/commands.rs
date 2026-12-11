@@ -16,6 +16,7 @@ pub enum Command {
     ToggleFocus,
     FocusLeft,
     FocusRight,
+    FocusInlinePanel,
     Expand,
     Collapse,
     ExpandAll,
@@ -44,6 +45,8 @@ pub enum Command {
     ToggleInlinePanel,
     GrowInlinePanel,
     ShrinkInlinePanel,
+    OtherPaneDown,
+    OtherPaneUp,
 }
 
 /// Each bindable Command's name in the `[keys]` config section (Issue #339).
@@ -65,6 +68,7 @@ const CONFIG_NAMES: &[(Command, &str)] = &[
     (Command::ToggleFocus, "switch_pane"),
     (Command::FocusLeft, "focus_left"),
     (Command::FocusRight, "focus_right"),
+    (Command::FocusInlinePanel, "focus_inline_diff"),
     (Command::Filter, "filter"),
     (Command::SwapPaths, "swap_sides"),
     (Command::ToggleScan, "switch_scan_mode"),
@@ -85,6 +89,8 @@ const CONFIG_NAMES: &[(Command, &str)] = &[
     (Command::ToggleInlinePanel, "toggle_inline_diff"),
     (Command::GrowInlinePanel, "grow_inline_diff"),
     (Command::ShrinkInlinePanel, "shrink_inline_diff"),
+    (Command::OtherPaneDown, "other_pane_down"),
+    (Command::OtherPaneUp, "other_pane_up"),
 ];
 
 impl Command {
@@ -339,13 +345,19 @@ impl Commands {
                 app.undo_staged_hunk();
             }
             Command::ToggleTheme => app.toggle_theme(),
-            Command::ToggleFocus => app.toggle_active_side(),
+            Command::ToggleFocus => app.cycle_tree_focus(true),
             Command::FocusLeft => app.focus_left_pane(),
             Command::FocusRight => app.focus_right_pane(),
+            Command::FocusInlinePanel => app.focus_inline_panel(),
+            Command::OtherPaneDown => navigate_other_pane(app, true),
+            Command::OtherPaneUp => navigate_other_pane(app, false),
             Command::Expand => app.directory_tree_mut().expand_selected(),
             Command::Collapse => app.directory_tree_mut().collapse_selected(),
             Command::ExpandAll => app.directory_tree_mut().set_all_expanded(true),
             Command::CollapseAll => app.directory_tree_mut().set_all_expanded(false),
+            // Back from the inline panel returns to the tree, as Back from
+            // full-screen File Diff does.
+            Command::Back if app.inline_panel_focused() => app.leave_inline_panel(),
             Command::Back => match app.view_mode() {
                 // Never walk out on unwritten work: the dirty gate asks first
                 // (Issue #235).
@@ -353,7 +365,7 @@ impl Commands {
                     if app.cancel_file_diff_reload() {
                         // Back while a reload reads cancels the reload alone:
                         // what File Diff shows, staged edits included, stays.
-                    } else if app.diff().is_dirty() {
+                    } else if app.diff().is_dirty() && !app.file_diff_returns_to_inline_panel() {
                         outcome = self.confirm(app, staged_exit_prompt(app));
                     } else {
                         app.leave_file_diff();
@@ -392,6 +404,29 @@ impl Commands {
             }
         }
         Ok(outcome)
+    }
+}
+
+/// `J`/`K`: move whichever pane does not have focus. From a tree pane with the
+/// inline panel shown, scroll the panel. Otherwise move the tree's selection
+/// and give the panel focus, which it takes whenever it next shows a file, so
+/// walking past directories to the next file needs no extra key.
+fn navigate_other_pane(app: &mut App, down: bool) {
+    if app.inline_panel_shown() && !app.inline_panel_focused() {
+        if down {
+            app.diff_mut().scroll_down();
+        } else {
+            app.diff_mut().scroll_up();
+        }
+        return;
+    }
+    if down {
+        app.directory_tree_mut().select_next();
+    } else {
+        app.directory_tree_mut().select_prev();
+    }
+    if app.inline_file_diff_enabled() {
+        app.focus_inline_panel();
     }
 }
 
@@ -660,6 +695,24 @@ fn editor_availability(app: &App, unavailable: &str) -> Availability {
     }
 }
 
+/// Whether the inline File Diff panel can take focus, naming the one thing in
+/// the way.
+fn inline_panel_focus_availability(app: &App) -> Availability {
+    if !app.inline_file_diff_enabled() {
+        Availability::Refused("the inline File Diff panel is hidden — show it first".into())
+    } else if app.selected_row().is_none_or(|row| row.is_dir()) {
+        Availability::Refused(
+            "the inline File Diff panel has nothing to show — select a file".into(),
+        )
+    } else if !app.inline_panel_shown() {
+        Availability::Refused(
+            "the inline File Diff panel does not fit — the terminal is too short".into(),
+        )
+    } else {
+        Availability::ready()
+    }
+}
+
 /// Whether a change block can be staged into one side, and why not: there must
 /// be a change, and a file-pair side must be writable (Issue #327).
 fn stage_availability(app: &App, into: Side, no_changes: &str) -> Availability {
@@ -712,6 +765,9 @@ fn screen_order(view: ViewMode) -> &'static [Command] {
             ToggleFocus,
             FocusLeft,
             FocusRight,
+            FocusInlinePanel,
+            OtherPaneDown,
+            OtherPaneUp,
             Filter,
             SwapPaths,
             ToggleScan,
@@ -753,6 +809,54 @@ fn screen_order(view: ViewMode) -> &'static [Command] {
 /// The one place a Command's availability is decided. The Command Palette's
 /// inventory and `execute` both read it, so what is offered is what runs.
 fn listed(app: &App, command: Command) -> Option<(&'static str, Availability)> {
+    let screen = app.input_screen();
+    // Focused on the inline panel, File Diff's Commands apply first, then the
+    // Directory Tree's whose keys File Diff does not take (ADR-0008).
+    let (listed, from_file_diff) = match listed_on(app, screen, command) {
+        Some(listed) => (listed, screen == ViewMode::FileDiff),
+        None if screen != app.view_mode() && !shadowed_by_file_diff(app, command) => {
+            (listed_on(app, app.view_mode(), command)?, false)
+        }
+        None => return None,
+    };
+    let (label, availability) = listed;
+    // A load in flight holds File Diff's own Commands, not the tree's: the
+    // inline panel's background read must not freeze the tree under it.
+    let availability = if from_file_diff
+        && app.diff_loading().in_progress()
+        && !matches!(
+            command,
+            Command::Back
+                | Command::Quit
+                | Command::ToggleTheme
+                | Command::Help
+                | Command::ToggleFocus
+                | Command::FocusLeft
+                | Command::FocusRight
+        ) {
+        Availability::Refused("file diff is loading".into())
+    } else {
+        availability
+    };
+    Some((label, availability))
+}
+
+/// Whether a Directory Tree Command loses a key to a File Diff Command while
+/// the inline panel has focus, which would make the key it is listed under
+/// run something else.
+fn shadowed_by_file_diff(app: &App, command: Command) -> bool {
+    let keymap = app.keymap();
+    keymap
+        .colliding(ViewMode::DirectoryTree, command, ViewMode::FileDiff)
+        .any(|other| other != command && listed_on(app, ViewMode::FileDiff, other).is_some())
+}
+
+/// [`listed`] on one screen's own table.
+fn listed_on(
+    app: &App,
+    screen: ViewMode,
+    command: Command,
+) -> Option<(&'static str, Availability)> {
     use Command as Id;
     use ViewMode as V;
     let row = app.selected_row();
@@ -783,7 +887,7 @@ fn listed(app: &App, command: Command) -> Option<(&'static str, Availability)> {
         false => app::CopyDirection::RightToLeft,
     };
 
-    let listed = match (app.view_mode(), command) {
+    let listed = match (screen, command) {
         (_, Id::ToggleTheme) => ("Switch the light and dark theme", Availability::ready()),
         (V::DirectoryTree | V::FileDiff | V::Help, Id::Config) => {
             ("Open the Config screen", Availability::ready())
@@ -850,6 +954,16 @@ fn listed(app: &App, command: Command) -> Option<(&'static str, Availability)> {
         (V::DirectoryTree, Id::ToggleFocus) => ("Switch the focused pane", Availability::ready()),
         (V::DirectoryTree, Id::FocusLeft) => ("Focus the left pane", Availability::ready()),
         (V::DirectoryTree, Id::FocusRight) => ("Focus the right pane", Availability::ready()),
+        (V::DirectoryTree, Id::FocusInlinePanel) => (
+            "Focus the inline File Diff panel",
+            inline_panel_focus_availability(app),
+        ),
+        // Moving a pane with nothing more to move is a no-op, as `j` is at
+        // the end of the list.
+        (V::DirectoryTree, Id::OtherPaneDown) => {
+            ("Move the other pane down", Availability::ready())
+        }
+        (V::DirectoryTree, Id::OtherPaneUp) => ("Move the other pane up", Availability::ready()),
         (V::DirectoryTree, Id::Filter) => ("Filter the tree", Availability::ready()),
         (V::DirectoryTree, Id::SwapPaths) => {
             ("Swap the left and right directories", Availability::ready())
@@ -932,6 +1046,8 @@ fn listed(app: &App, command: Command) -> Option<(&'static str, Availability)> {
         (V::FileDiff, Id::Back) => (
             if app.file_pair().is_some() {
                 "Quit"
+            } else if app.inline_panel_focused() {
+                "Return to the tree panes"
             } else {
                 "Return to the Directory Tree"
             },
@@ -940,29 +1056,21 @@ fn listed(app: &App, command: Command) -> Option<(&'static str, Availability)> {
         (V::ConfigMenu | V::Help, Id::Back) => ("Go back", Availability::ready()),
         _ => return None,
     };
-    let (label, availability) = listed;
-    let availability = if app.diff_loading().in_progress()
-        && !matches!(
-            command,
-            Id::Back
-                | Id::Quit
-                | Id::ToggleTheme
-                | Id::Help
-                | Id::ToggleFocus
-                | Id::FocusLeft
-                | Id::FocusRight
-        ) {
-        Availability::Refused("file diff is loading".into())
-    } else {
-        availability
-    };
-    Some((label, availability))
+    Some(listed)
 }
 
 pub(crate) fn inventory_entries(app: &App) -> Vec<CommandEntry> {
-    screen_order(app.view_mode())
-        .iter()
-        .filter_map(|&command| {
+    // Focused on the inline panel: File Diff's order, then the rest of the
+    // Directory Tree's, the same merge `listed` makes.
+    let mut order = screen_order(app.input_screen()).to_vec();
+    for &command in screen_order(app.view_mode()) {
+        if !order.contains(&command) {
+            order.push(command);
+        }
+    }
+    order
+        .into_iter()
+        .filter_map(|command| {
             let (label, availability) = listed(app, command)?;
             Some(availability.entry(label, command, app.keymap()))
         })
@@ -973,7 +1081,7 @@ pub(crate) fn inventory_entries(app: &App) -> Vec<CommandEntry> {
 mod tests {
     use super::*;
     use crate::diff::{AlignedNode, DiffState, FileInfo};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::time::SystemTime;
 
     #[derive(Default)]
@@ -2523,5 +2631,197 @@ mod tests {
             80,
             "growing stops at the maximum"
         );
+    }
+
+    /// The Directory Tree with the inline panel shown and loaded on
+    /// `a.txt`, above a `b` directory and `c.txt`.
+    fn inline_panel_harness() -> (Harness, tempfile::TempDir, tempfile::TempDir) {
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        for name in ["a.txt", "c.txt"] {
+            std::fs::write(left.path().join(name), "keep\nleft-line\n").unwrap();
+            std::fs::write(right.path().join(name), "keep\nright-line\n").unwrap();
+        }
+        let mut harness = Harness::rooted(left.path().to_path_buf(), right.path().to_path_buf());
+        harness.app.set_root_node(scanned(vec![
+            differing_node("a.txt"),
+            entry_node("b", true, Vec::new()),
+            differing_node("c.txt"),
+        ]));
+        harness.run(Command::ToggleInlinePanel);
+        harness.app.prepare_tree_viewport(20, true);
+        select(&mut harness, "a.txt");
+        (harness, left, right)
+    }
+
+    /// Select the row named `name` and let the inline panel load it.
+    fn select(harness: &mut Harness, name: &str) {
+        let idx = (0..harness.app.directory_tree().rows().len())
+            .find(|&idx| harness.app.directory_tree().rows()[idx].relative_path == Path::new(name))
+            .unwrap_or_else(|| panic!("no row {name}"));
+        harness.app.directory_tree_mut().set_selected_idx(idx);
+        sync_inline(harness);
+    }
+
+    /// What the event loop does between keys: sync the panel, run its load.
+    fn sync_inline(harness: &mut Harness) {
+        harness.app.sync_inline_file_diff();
+        if harness.app.diff_loading().in_progress() {
+            harness.finish_file_diff();
+        }
+    }
+
+    #[test]
+    fn tab_cycles_through_the_inline_panel_only_while_it_is_shown() {
+        let (mut harness, _left, _right) = inline_panel_harness();
+        let focus = |harness: &Harness| {
+            if harness.app.inline_panel_focused() {
+                "panel"
+            } else if harness.app.active_side_left() {
+                "left"
+            } else {
+                "right"
+            }
+        };
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            harness.run(Command::ToggleFocus);
+            seen.push(focus(&harness));
+        }
+        assert_eq!(seen, ["right", "panel", "left"]);
+
+        select(&mut harness, "b");
+        harness.run(Command::ToggleFocus);
+        harness.run(Command::ToggleFocus);
+        assert_eq!(focus(&harness), "left", "no panel on a directory row");
+        assert_eq!(
+            harness.reason_for(Command::FocusInlinePanel).as_deref(),
+            Some("the inline File Diff panel has nothing to show — select a file")
+        );
+    }
+
+    /// Focused, the panel answers File Diff's Commands first; a tree Command
+    /// that File Diff takes the key of is not offered under that key.
+    #[test]
+    fn the_focused_inline_panel_lists_file_diff_commands_first() {
+        let (mut harness, _left, _right) = inline_panel_harness();
+        assert!(harness.lists(Command::SwapPaths));
+        assert_eq!(harness.run(Command::FocusInlinePanel), Outcome::Completed);
+        assert!(harness.app.inline_panel_focused());
+        assert_eq!(harness.app.input_screen(), ViewMode::FileDiff);
+
+        assert!(harness.lists(Command::SaveStaged));
+        assert!(harness.lists(Command::NextChange));
+        assert!(!harness.lists(Command::SwapPaths), "s saves instead");
+        assert!(!harness.lists(Command::NextDifference), "N jumps changes");
+        assert!(!harness.lists(Command::Quit), "q is Back here");
+        assert!(harness.lists(Command::ToggleInlinePanel));
+        assert!(harness.lists(Command::ToggleFocus));
+        let back = harness
+            .inventory()
+            .into_iter()
+            .find(|entry| entry.command == Command::Back)
+            .unwrap();
+        assert_eq!(back.label, "Return to the tree panes");
+    }
+
+    /// PR #433 review, item 5: Back from the focused panel returns focus to
+    /// the tree, as its label says, rather than quitting.
+    #[test]
+    fn back_from_the_focused_inline_panel_returns_focus_to_the_tree() {
+        let (mut harness, _left, _right) = inline_panel_harness();
+        harness.run(Command::FocusRight);
+        harness.run(Command::FocusInlinePanel);
+
+        assert_eq!(harness.run(Command::Back), Outcome::Completed);
+        assert!(!harness.app.inline_panel_focused());
+        assert!(!harness.app.should_quit());
+        assert_eq!(harness.app.view_mode(), ViewMode::DirectoryTree);
+        assert!(!harness.app.active_side_left(), "back to the pane it left");
+    }
+
+    /// `J` from a tree pane scrolls the panel; from the panel it moves the
+    /// tree, handing focus back to the panel on the next file it shows.
+    #[test]
+    fn other_pane_moves_whichever_pane_is_not_focused() {
+        let (mut harness, _left, _right) = inline_panel_harness();
+        harness.run(Command::ToggleFullDiff);
+        harness.run(Command::OtherPaneDown);
+        assert_eq!(harness.app.diff().scroll(), 1, "scrolled the panel");
+        assert_eq!(harness.app.selected_relative_path(), Some("a.txt".into()));
+
+        harness.run(Command::FocusInlinePanel);
+        harness.run(Command::OtherPaneDown);
+        sync_inline(&mut harness);
+        assert_eq!(harness.app.selected_relative_path(), Some("b".into()));
+        assert!(!harness.app.inline_panel_focused(), "nothing to focus");
+
+        harness.run(Command::OtherPaneDown);
+        sync_inline(&mut harness);
+        assert_eq!(harness.app.selected_relative_path(), Some("c.txt".into()));
+        assert!(harness.app.inline_panel_focused(), "focus followed");
+    }
+
+    /// Plain tree movement forgets a focus request the panel could not
+    /// honor, so `j` onto a file never hands focus to the panel.
+    #[test]
+    fn plain_tree_movement_does_not_hand_focus_to_the_panel() {
+        let (mut harness, _left, _right) = inline_panel_harness();
+        harness.run(Command::FocusInlinePanel);
+        harness.run(Command::OtherPaneDown);
+        sync_inline(&mut harness);
+        assert!(!harness.app.inline_panel_focused());
+
+        harness.app.settle_tree_focus();
+        harness.app.directory_tree_mut().select_next();
+        sync_inline(&mut harness);
+        assert_eq!(harness.app.selected_relative_path(), Some("c.txt".into()));
+        assert!(!harness.app.inline_panel_focused());
+    }
+
+    /// The panel and full-screen File Diff share one session: staged edits
+    /// survive the round trip, with no prompt on the way back.
+    #[test]
+    fn staged_edits_survive_a_round_trip_through_full_screen_file_diff() {
+        let (mut harness, left, right) = inline_panel_harness();
+        harness.run(Command::FocusInlinePanel);
+        harness.run(Command::ToggleFullDiff);
+        harness.app.diff_mut().set_scroll(1);
+        assert!(matches!(
+            harness.run(Command::StageLeftToRight),
+            Outcome::Message { .. }
+        ));
+
+        assert_eq!(harness.run(Command::BuiltinDiff), Outcome::Completed);
+        assert_eq!(harness.app.view_mode(), ViewMode::FileDiff);
+        assert!(!harness.app.diff_loading().in_progress(), "nothing re-read");
+        assert!(harness.app.diff().is_dirty());
+
+        assert_eq!(harness.run(Command::Back), Outcome::Completed);
+        assert!(harness.app.confirm_modal().is_none());
+        assert_eq!(harness.app.view_mode(), ViewMode::DirectoryTree);
+        sync_inline(&mut harness);
+        assert!(harness.app.diff().is_dirty());
+        assert!(harness.app.diff().can_undo());
+        assert_eq!(
+            std::fs::read_to_string(right.path().join("a.txt")).unwrap(),
+            "keep\nright-line\n",
+            "nothing written"
+        );
+        drop(left);
+    }
+
+    /// The panel's background load holds File Diff's Commands, not the
+    /// tree's.
+    #[test]
+    fn an_inline_load_in_flight_does_not_hold_tree_commands() {
+        let (mut harness, _left, _right) = inline_panel_harness();
+        let idx = harness.app.directory_tree().selected_idx();
+        harness.app.directory_tree_mut().set_selected_idx(idx + 2);
+        harness.app.sync_inline_file_diff();
+        assert!(harness.app.diff_loading().in_progress());
+
+        assert_eq!(harness.reason_for(Command::Refresh), None);
+        assert_eq!(harness.reason_for(Command::BuiltinDiff), None);
     }
 }

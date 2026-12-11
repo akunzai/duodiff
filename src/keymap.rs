@@ -160,6 +160,30 @@ impl Keymap {
             .unwrap_or_default()
     }
 
+    /// The Commands on `upper`'s table that share a chord with `command` on
+    /// `lower`'s, by the same match a key press uses.
+    pub(crate) fn colliding(
+        &self,
+        lower: ViewMode,
+        command: Command,
+        upper: ViewMode,
+    ) -> impl Iterator<Item = Command> + '_ {
+        let chords: &[Chord] = self
+            .screen_bindings(lower)
+            .iter()
+            .find(|binding| binding.command == command)
+            .map_or(&[], |binding| binding.chords.as_slice());
+        self.screen_bindings(upper)
+            .iter()
+            .filter(move |binding| {
+                binding
+                    .chords
+                    .iter()
+                    .any(|chord| chords.iter().any(|other| same_key(chord, other)))
+            })
+            .map(|binding| binding.command)
+    }
+
     /// How many Commands take their keys from the `[keys]` config section.
     pub fn customized_count(&self) -> usize {
         self.customized.len()
@@ -181,6 +205,11 @@ impl Keymap {
 
 fn chord_matches(chord: &Chord, key: &KeyEvent) -> bool {
     key.code == chord.code && key.modifiers & SIGNIFICANT_MODIFIERS == chord.modifiers
+}
+
+/// Whether one key press would match both chords.
+fn same_key(a: &Chord, b: &Chord) -> bool {
+    a.code == b.code && a.modifiers & SIGNIFICANT_MODIFIERS == b.modifiers & SIGNIFICANT_MODIFIERS
 }
 
 fn command_in(table: &[Binding], key: &KeyEvent) -> Option<Command> {
@@ -300,6 +329,18 @@ fn directory_tree_bindings() -> Vec<Binding> {
         Binding {
             command: Command::FocusRight,
             chords: vec![Chord::key(KeyCode::Char('2'))],
+        },
+        Binding {
+            command: Command::FocusInlinePanel,
+            chords: vec![Chord::key(KeyCode::Char('3'))],
+        },
+        Binding {
+            command: Command::OtherPaneDown,
+            chords: vec![Chord::key(KeyCode::Char('J'))],
+        },
+        Binding {
+            command: Command::OtherPaneUp,
+            chords: vec![Chord::key(KeyCode::Char('K'))],
         },
         Binding {
             command: Command::Filter,
@@ -493,6 +534,33 @@ mod tests {
     use super::*;
     use crate::app::App;
     use std::path::PathBuf;
+
+    /// A chord collides only with one a single key press would also match:
+    /// `Ctrl+s` does not take `s` from File Diff's save.
+    #[test]
+    fn colliding_compares_modifiers_as_a_key_press_does() {
+        let mut keymap = Keymap::default();
+        let colliding = |keymap: &Keymap| {
+            keymap
+                .colliding(
+                    ViewMode::DirectoryTree,
+                    Command::SwapPaths,
+                    ViewMode::FileDiff,
+                )
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(colliding(&keymap), [Command::SaveStaged]);
+
+        for binding in &mut keymap.directory_tree {
+            if binding.command == Command::SwapPaths {
+                binding.chords = vec![Chord {
+                    modifiers: KeyModifiers::CONTROL,
+                    ..Chord::key(KeyCode::Char('s'))
+                }];
+            }
+        }
+        assert!(colliding(&keymap).is_empty());
+    }
 
     /// Every Command that has a default binding reproduces today's hint
     /// exactly — the main acceptance signal that this refactor changes no

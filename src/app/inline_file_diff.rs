@@ -1,5 +1,6 @@
-//! The inline File Diff panel's own state: its enabled toggle and the
-//! background-open error it tracks against the selected row.
+//! The inline File Diff panel's own state: its enabled toggle, whether it
+//! wants keyboard focus, whether it fits the terminal, and the background-open
+//! error it tracks against the selected row.
 //!
 //! Owned by [`App::inline_panel`](super::App::inline_panel)/
 //! [`App::inline_panel_mut`](super::App::inline_panel_mut); production code
@@ -27,6 +28,14 @@ pub(crate) struct InlineFileDiffPanel {
     /// does not by itself paint the panel — that still follows the selected
     /// row and the terminal's size.
     enabled: bool,
+    /// Whether keyboard focus belongs to the panel rather than a tree pane.
+    /// It takes effect only while the panel is shown
+    /// (`App::inline_panel_focused`), so a panel that disappears under the
+    /// keyboard hands it back without anything resetting this.
+    focused: bool,
+    /// Whether the last frame had room for the panel beside the tree, read
+    /// from the layout while frame preparation sizes the viewports.
+    fits: bool,
     /// A background open that failed, for the panel to report against its
     /// row: `FileDiffSession` forgets the row once an open fails (ADR-0007),
     /// so this is captured before that happens.
@@ -42,6 +51,22 @@ impl InlineFileDiffPanel {
     pub(crate) fn toggle_enabled(&mut self) -> bool {
         self.enabled = !self.enabled;
         self.enabled
+    }
+
+    pub(crate) fn wants_focus(&self) -> bool {
+        self.focused
+    }
+
+    pub(crate) fn set_focus(&mut self, focused: bool) {
+        self.focused = focused;
+    }
+
+    pub(crate) fn fits(&self) -> bool {
+        self.fits
+    }
+
+    pub(crate) fn set_fits(&mut self, fits: bool) {
+        self.fits = fits;
     }
 
     /// The background-open error held against `path`, if any.

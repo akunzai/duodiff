@@ -100,9 +100,12 @@ screen writes `[keys]` back as you wrote it, ignored entries included.
 | `collapse_all` | `-` | Collapse every directory |
 | `next_difference` | `N`, `Alt+Down` | Jump to the next difference (Directory Tree) |
 | `prev_difference` | `P`, `Alt+Up` | Jump to the previous difference (Directory Tree) |
-| `switch_pane` | `Tab` | Switch the focused pane |
+| `switch_pane` | `Tab` | Switch the focused pane, the inline File Diff panel included |
 | `focus_left` | `1` | Focus the left pane |
 | `focus_right` | `2` | Focus the right pane |
+| `focus_inline_diff` | `3` | Focus the inline File Diff panel |
+| `other_pane_down` | `J` | Move the other pane down: the inline File Diff panel from a tree pane, the tree from the panel |
+| `other_pane_up` | `K` | Move the other pane up |
 | `filter` | `/` | Filter the tree |
 | `swap_sides` | `s` | Swap the left and right directories |
 | `switch_scan_mode` | `c` | Switch scan mode (Fast / Precise) |

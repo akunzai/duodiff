@@ -11,8 +11,20 @@ use std::time::SystemTime;
 pub fn prepare_frame(app: &mut App, area: ratatui::layout::Rect) {
     match app.view_mode() {
         ViewMode::DirectoryTree => {
-            let layout = crate::layout::tree_layout(&tree_layout_inputs(app), area);
-            app.prepare_tree_viewport(layout.left.height.saturating_sub(2) as usize);
+            let inputs = tree_layout_inputs(app);
+            let layout = crate::layout::tree_layout(&inputs, area);
+            // Whether the panel would fit, asked even while it shows nothing,
+            // so focus does not hinge on a load in flight.
+            let inline_fits = crate::layout::tree_layout(
+                &crate::layout::TreeLayoutInputs {
+                    inline_panel_requested: true,
+                    ..inputs
+                },
+                area,
+            )
+            .inline
+            .is_some();
+            app.prepare_tree_viewport(layout.left.height.saturating_sub(2) as usize, inline_fits);
             if let (Some(rect), true) = (
                 layout.inline,
                 matches!(
@@ -149,6 +161,7 @@ pub struct TreeScreenView<'a> {
     /// when it has nothing to show — the layout may still hide it even when
     /// this is `Some`, on a terminal too short for both panes.
     pub inline: Option<InlinePanelView<'a>>,
+    pub inline_focused: bool,
 }
 
 /// The inline File Diff panel's content, projected from
@@ -238,7 +251,9 @@ pub struct TreeView<'a> {
     pub visible_height: usize,
     pub left_root: &'a Path,
     pub right_root: &'a Path,
-    pub active_side_left: bool,
+    /// The tree pane with keyboard focus; `None` while the inline File Diff
+    /// panel has it.
+    pub focused_side: Option<Side>,
     pub theme: Theme,
     pub is_filter_active: bool,
 }
@@ -810,7 +825,7 @@ pub(crate) fn tree(app: &App) -> TreeScreenView<'_> {
             visible_height: app.directory_tree().visible_height(),
             left_root: app.left_path(),
             right_root: app.right_path(),
-            active_side_left: app.active_side_left(),
+            focused_side: (!app.inline_panel_focused()).then(|| app.active_side()),
             theme: app.settings().theme(),
             is_filter_active: !filter.pattern().is_empty() || filter.diffs_only(),
         },
@@ -821,6 +836,7 @@ pub(crate) fn tree(app: &App) -> TreeScreenView<'_> {
         },
         footer,
         inline,
+        inline_focused: app.inline_panel_focused(),
     }
 }
 

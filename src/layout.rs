@@ -732,6 +732,8 @@ pub enum HitTarget {
     ScreenClose,
     /// An index into the Directory Tree's rows, scroll applied; may be past the end.
     TreeRow(usize),
+    /// Anywhere in the inline File Diff panel below the tree panes.
+    InlinePanel,
     /// An index into the Config rows.
     ConfigRow(usize),
     /// An index into the Help topic index.
@@ -807,9 +809,13 @@ pub fn hit_test(screen: &ScreenView<'_>, area: Rect, column: u16, row: u16) -> O
 
     match &screen.base {
         BaseScreenView::DirectoryTree(view) => {
+            let layout = tree_layout(&view.layout_inputs, area);
+            if layout.inline.is_some_and(|panel| panel.contains(at)) {
+                return Some(HitTarget::InlinePanel);
+            }
             // Rows span the full width: both panes and the indicator between
             // them show the same row.
-            let list = inner(tree_layout(&view.layout_inputs, area).left);
+            let list = inner(layout.left);
             let offset = usize::from(row.checked_sub(list.y)?);
             (offset < view.content.visible_height)
                 .then(|| HitTarget::TreeRow(view.content.scroll_offset + offset))

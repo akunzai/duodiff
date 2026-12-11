@@ -60,9 +60,11 @@ Each pane's bottom border shows the selected row as `n/N` among currently visibl
 | `+` / `=` | Expand every directory, including one-sided ones. Unavailable while a filter is applied. |
 | `N` / `Alt+Down` | Jump to the next difference in tree order, expanding the directories above it, and wrap around at the end. A stop is an entry the diffs-only filter keeps, except a directory present on both sides (its `≠` only repeats its children's); a one-sided directory is one stop, not one per entry inside it. Unverified (`≈`) rows are not stops. While a filter is applied, the jump stays within the listed rows. |
 | `P` / `Alt+Up` | Jump to the previous difference, the same way. |
-| `Tab` | Switch focus between the Left and Right panes |
+| `Tab` / `Shift+Tab` | Cycle focus forward / backward: Left pane, Right pane, then the inline File Diff panel while it is shown |
 | `1` | Focus the Left pane directly |
 | `2` | Focus the Right pane directly |
+| `3` | Focus the inline File Diff panel directly, or click it. Focused, it answers the [File Diff keys](#2-file-diff-view) — scroll, stage, undo, save, copy, wrap, context, external tools — and the Directory Tree's keys File Diff does not use (`i`, `Tab`, `1`, `2`, `J`, `K`). Where both use a key, File Diff's meaning wins: `s` saves, `N`/`P` jump between change blocks. `q` / `Esc` return focus to the tree pane. |
+| `J` / `K` | Move the other pane down / up. From a tree pane, scroll the inline File Diff panel. From the panel, or when the panel shows nothing, move the tree selection; the panel then keeps focus on the next file it shows, so stepping past directories needs no extra key. |
 
 ### Actions
 
@@ -119,7 +121,7 @@ The built-in viewer only accepts UTF-8 text files up to **10 MiB** per side. B
 | `D` | **External Diff**: Compare the same file pair using the configured external diff tool. |
 | `E` | **External Editor**: Open the focused side's file in your external editor. |
 | `C` | **Settings**: Open the Config screen (returns here on `Esc`/`q`). |
-| `q` / `Esc` | Return to the Directory Tree view, or quit when `duodiff` was started on two files. Asks first while staged changes are unsaved. |
+| `q` / `Esc` | Return to the Directory Tree view, or quit when `duodiff` was started on two files. Asks first while staged changes are unsaved, unless the inline File Diff panel is shown: it keeps the same file's staged changes, undo history, and scroll position. |
 | `?` | **Help**: Open the Help screen (opens on the File Diff topic). |
 
 ---
