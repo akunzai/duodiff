@@ -323,7 +323,7 @@ pub fn draw(f: &mut Frame, screen: &crate::view::ScreenView<'_>) {
             draw_top_bar_content(f, &screen.top_bar, layout.top_bar);
             draw_tree_content(f, &view.content, &layout);
             if let (Some(area), Some(inline)) = (layout.inline, &view.inline) {
-                draw_inline_panel(f, inline, area, screen.top_bar.theme);
+                draw_inline_panel(f, inline, view.inline_focused, area, screen.top_bar.theme);
             }
             draw_footer(f, &view.footer, layout.footer);
         }
@@ -825,17 +825,15 @@ pub fn draw_tree_content(f: &mut Frame, view: &TreeView<'_>, layout: &TreeLayout
         Span::raw(" "),
     ]);
 
-    let left_border_style = if view.active_side_left {
-        Style::default().fg(theme.border_focus)
-    } else {
-        Style::default().fg(theme.dim)
+    let border_style = |side| {
+        if view.focused_side == Some(side) {
+            Style::default().fg(theme.border_focus)
+        } else {
+            Style::default().fg(theme.dim)
+        }
     };
-
-    let right_border_style = if !view.active_side_left {
-        Style::default().fg(theme.border_focus)
-    } else {
-        Style::default().fg(theme.dim)
-    };
+    let left_border_style = border_style(Side::Left);
+    let right_border_style = border_style(Side::Right);
 
     let scroll_title = tree_scroll_label(view.selected_idx, view.rows.len()).map(|label| {
         Line::from(Span::styled(
@@ -1115,14 +1113,24 @@ fn push_diff_display_cells(
 fn draw_inline_panel(
     f: &mut Frame,
     view: &crate::view::InlinePanelView<'_>,
+    focused: bool,
     area: Rect,
     theme: Theme,
 ) {
-    let title = " File Diff ".to_string();
+    let title = Line::from(vec![
+        Span::raw(" "),
+        Span::styled("[3] ", Style::default().fg(theme.accent).bold()),
+        Span::raw("File Diff "),
+    ]);
+    let border = if focused {
+        theme.border_focus
+    } else {
+        theme.dim
+    };
     let block = Block::bordered()
         .title(title)
         .style(theme.base_style())
-        .border_style(Style::default().fg(theme.dim));
+        .border_style(Style::default().fg(border));
     let inner = block.inner(area);
     f.render_widget(block, area);
     match view {
@@ -3669,7 +3677,7 @@ mod tests {
             visible_height: 15,
             left_root: &left_root,
             right_root: &right_root,
-            active_side_left: true,
+            focused_side: Some(Side::Left),
             theme: Theme::DARK,
             is_filter_active: false,
         };
@@ -3721,7 +3729,7 @@ mod tests {
             visible_height: 15,
             left_root: &left_root,
             right_root: &right_root,
-            active_side_left: true,
+            focused_side: Some(Side::Left),
             theme: Theme::DARK,
             is_filter_active: false,
         };
@@ -3765,7 +3773,7 @@ mod tests {
             visible_height: 6,
             left_root: &left_root,
             right_root: &right_root,
-            active_side_left: true,
+            focused_side: Some(Side::Left),
             theme: Theme::DARK,
             is_filter_active: false,
         };
@@ -3933,7 +3941,7 @@ mod tests {
             visible_height: 8,
             left_root: &left_root,
             right_root: &right_root,
-            active_side_left: true,
+            focused_side: Some(Side::Left),
             theme: Theme::DARK,
             is_filter_active: false,
         };
@@ -4003,7 +4011,7 @@ mod tests {
             visible_height: layout.left.height.saturating_sub(2) as usize,
             left_root: &left_root,
             right_root: &right_root,
-            active_side_left: true,
+            focused_side: Some(Side::Left),
             theme: Theme::DARK,
             is_filter_active: false,
         };
@@ -4338,7 +4346,7 @@ mod tests {
             visible_height: 17,
             left_root: &left_root,
             right_root: &right_root,
-            active_side_left: true,
+            focused_side: Some(Side::Left),
             theme: Theme::DARK,
             is_filter_active: false,
         };
@@ -6381,7 +6389,7 @@ mod tests {
             visible_height: 17,
             left_root: &left_root,
             right_root: &right_root,
-            active_side_left: true,
+            focused_side: Some(Side::Left),
             theme: Theme::DARK,
             is_filter_active: false,
         };

@@ -304,6 +304,11 @@ impl App {
     /// screen until the new one lands; anything else the next sync reopens.
     fn refresh_inline_file_diff(&mut self) {
         self.inline_panel.clear_error();
+        // Staged edits stay as they are; saving them checks the files
+        // against what was read (Issue #235).
+        if self.file_diff.content().is_dirty() {
+            return;
+        }
         let shown = !self.file_diff.loading().in_progress()
             && self.file_diff.opened_row().is_some_and(|opened| {
                 self.selected_row()
@@ -341,8 +346,9 @@ impl App {
         }
     }
 
-    pub(crate) fn prepare_tree_viewport(&mut self, visible_height: usize) {
+    pub(crate) fn prepare_tree_viewport(&mut self, visible_height: usize, inline_fits: bool) {
         self.directory_tree.set_visible_height(visible_height);
+        self.inline_panel.set_fits(inline_fits);
     }
 
     pub(crate) fn prepare_diff_viewport(&mut self, visible_height: usize, pane_inner_width: usize) {
@@ -788,12 +794,30 @@ impl App {
     /// in the background.
     pub(crate) fn request_file_diff(&mut self) -> Result<(), String> {
         let row = self.selected_row().cloned().ok_or("no file selected")?;
-        let sources = self.compared_pair().ok_or("no file selected")?.sources();
-        let hint = self.external_diff_hint();
-        let context = self.settings.saved().diff_context;
-        self.file_diff.open(row, sources, hint, context);
+        // The inline panel's session on this row carries over as it is,
+        // staged edits, undo and scroll included (ADR-0008).
+        let shared = self
+            .file_diff
+            .opened_row()
+            .is_some_and(|opened| opened.relative_path == row.relative_path);
+        if !shared {
+            let sources = self.compared_pair().ok_or("no file selected")?.sources();
+            let hint = self.external_diff_hint();
+            let context = self.settings.saved().diff_context;
+            self.file_diff.open(row, sources, hint, context);
+        }
         self.navigation.open(ViewMode::FileDiff);
         Ok(())
+    }
+
+    /// Whether leaving File Diff hands its session back to the inline panel,
+    /// which keeps it, staged edits included, instead of closing it.
+    pub(crate) fn file_diff_returns_to_inline_panel(&self) -> bool {
+        self.inline_panel.is_enabled()
+            && self.file_pair.is_none()
+            && self
+                .navigation
+                .is_above(ViewMode::FileDiff, ViewMode::DirectoryTree)
     }
 
     /// File Diff's load in flight, if any.
@@ -944,7 +968,9 @@ impl App {
     /// Shared by Esc/`q`, the mouse close glyph, the post-copy return-to-tree, and
     /// the command palette's "back" action.
     pub fn leave_file_diff(&mut self) {
-        self.file_diff.close();
+        if !self.file_diff_returns_to_inline_panel() {
+            self.file_diff.close();
+        }
         if self.view_mode() == ViewMode::FileDiff {
             self.go_back();
         }
@@ -1013,20 +1039,83 @@ impl App {
     }
 
     /// Which pane has focus.
+    /// The tree pane last focused, which picks the side `E` edits.
+    pub(crate) fn active_side(&self) -> Side {
+        self.active_side
+    }
+
+    #[cfg(test)]
     pub(crate) fn active_side_left(&self) -> bool {
         self.active_side == Side::Left
     }
 
     pub(crate) fn focus_left_pane(&mut self) {
         self.active_side = Side::Left;
+        self.inline_panel.set_focus(false);
     }
 
     pub(crate) fn focus_right_pane(&mut self) {
         self.active_side = Side::Right;
+        self.inline_panel.set_focus(false);
     }
 
-    pub(crate) fn toggle_active_side(&mut self) {
-        self.active_side = self.active_side.other();
+    /// Whether the inline File Diff panel is on screen for the selected row:
+    /// enabled, on the Directory Tree, a file row selected, and room for it.
+    /// Steady while that row's load runs, so focus does not flicker with it.
+    pub(crate) fn inline_panel_shown(&self) -> bool {
+        self.inline_panel.is_enabled()
+            && self.inline_panel.fits()
+            && self.view_mode() == ViewMode::DirectoryTree
+            && self.selected_row().is_some_and(|row| !row.is_dir())
+    }
+
+    /// Whether the inline File Diff panel has keyboard focus. It asks for
+    /// focus once and has it whenever it is shown, so stepping over a
+    /// directory with `J` hands focus to the tree only until the next file.
+    pub(crate) fn inline_panel_focused(&self) -> bool {
+        self.inline_panel.wants_focus() && self.inline_panel_shown()
+    }
+
+    pub(crate) fn focus_inline_panel(&mut self) {
+        self.inline_panel.set_focus(true);
+    }
+
+    /// Give keyboard focus back to the tree pane it came from.
+    pub(crate) fn leave_inline_panel(&mut self) {
+        self.inline_panel.set_focus(false);
+    }
+
+    /// Forget a focus request the panel is not honoring now, so moving on
+    /// in the tree does not hand focus back to it later.
+    pub(crate) fn settle_tree_focus(&mut self) {
+        if !self.inline_panel_focused() {
+            self.inline_panel.set_focus(false);
+        }
+    }
+
+    /// The screen whose bindings answer the keyboard: File Diff while the
+    /// inline panel has focus, which shares its `FileDiffSession` (ADR-0008).
+    pub(crate) fn input_screen(&self) -> ViewMode {
+        if self.inline_panel_focused() {
+            ViewMode::FileDiff
+        } else {
+            self.view_mode()
+        }
+    }
+
+    /// `Tab` (`forward`) and `Shift+Tab`: left pane, right pane, then the
+    /// inline panel while it is shown, wrapping around.
+    pub(crate) fn cycle_tree_focus(&mut self, forward: bool) {
+        let shown = self.inline_panel_shown();
+        match (self.inline_panel_focused(), self.active_side, forward) {
+            (true, _, true) => self.focus_left_pane(),
+            (true, _, false) => self.focus_right_pane(),
+            (false, Side::Left, true) => self.focus_right_pane(),
+            (false, Side::Right, false) => self.focus_left_pane(),
+            (false, _, _) if shown => self.focus_inline_panel(),
+            (false, Side::Right, true) => self.focus_left_pane(),
+            (false, Side::Left, false) => self.focus_right_pane(),
+        }
     }
 
     /// The Directory Tree: its tree, expand state, rows, filter, and cursor.
@@ -2725,16 +2814,16 @@ mod tests {
         let mut app = App::new(PathBuf::from("/left"), PathBuf::from("/right"));
         assert!(app.active_side_left(), "starts on left");
 
-        app.toggle_active_side();
+        app.cycle_tree_focus(true);
         assert!(!app.active_side_left());
 
-        app.toggle_active_side();
+        app.cycle_tree_focus(true);
         assert!(app.active_side_left());
 
         // Test-only setter for fixtures that should not go through focus_* intent.
         app.set_active_side_left(false);
         assert!(!app.active_side_left());
-        app.toggle_active_side();
+        app.cycle_tree_focus(true);
         assert!(app.active_side_left());
     }
 

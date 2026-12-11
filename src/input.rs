@@ -208,6 +208,25 @@ where
         return Ok(());
     }
 
+    // Focused on the inline panel, File Diff's keys answer first and the
+    // Directory Tree's the rest (ADR-0008).
+    let action = app
+        .keymap()
+        .action_for_key(app.input_screen(), &key)
+        .or_else(|| app.keymap().action_for_key(app.view_mode(), &key));
+    // Only `J`/`K` keep a focus request the panel is not honoring yet; other
+    // screens leave it for the return to the tree.
+    if app.view_mode() == app::ViewMode::DirectoryTree
+        && !matches!(
+            action,
+            Some(KeyAction::Command(
+                crate::commands::Command::OtherPaneDown | crate::commands::Command::OtherPaneUp
+            ))
+        )
+    {
+        app.settle_tree_focus();
+    }
+
     // Keys taken only in some states, so they stay bindable otherwise.
     match app.view_mode() {
         app::ViewMode::DirectoryTree => {
@@ -218,12 +237,21 @@ where
                 // "cancel / clear" gesture, so it must clear the filter rather
                 // than fall through to the least reversible action available.
                 // Only with nothing left to dismiss does it quit (Issue #233).
-                KeyCode::Esc | KeyCode::Backspace if filter_applied => {
+                // Focused on the inline panel, Esc is its Back first.
+                KeyCode::Esc | KeyCode::Backspace
+                    if filter_applied && !app.inline_panel_focused() =>
+                {
                     app.directory_tree_mut().clear();
                     return Ok(());
                 }
                 KeyCode::Enter if app.selected_row().is_some_and(|row| row.is_dir()) => {
                     toggle_selected_directory(app, terminal, commands)?;
+                    return Ok(());
+                }
+                // `Tab`'s reverse, which terminals report as its own key;
+                // not bindable, as `Tab`'s Command is.
+                KeyCode::BackTab => {
+                    app.cycle_tree_focus(false);
                     return Ok(());
                 }
                 _ => {}
@@ -244,7 +272,7 @@ where
         app::ViewMode::FileDiff | app::ViewMode::ConfigMenu => {}
     }
 
-    match app.keymap().action_for_key(app.view_mode(), &key) {
+    match action {
         Some(KeyAction::Gesture(gesture)) => run_gesture(gesture, app, terminal, commands)?,
         Some(KeyAction::Command(command)) => run_command(command, app, terminal, commands)?,
         None => {}
@@ -265,7 +293,7 @@ where
 {
     use app::ConfigGesture;
     use app::ViewMode::{ConfigMenu, DirectoryTree, FileDiff, Help};
-    match (app.view_mode(), gesture) {
+    match (app.input_screen(), gesture) {
         (_, Gesture::OpenPalette) => app.open_palette(),
         (DirectoryTree, Gesture::MoveDown) => app.directory_tree_mut().select_next(),
         (DirectoryTree, Gesture::MoveUp) => app.directory_tree_mut().select_prev(),
@@ -404,7 +432,9 @@ where
             Some(HitTarget::ScreenClose) => {
                 run_command(crate::commands::Command::Back, app, terminal, commands)?;
             }
+            Some(HitTarget::InlinePanel) => app.focus_inline_panel(),
             Some(HitTarget::TreeRow(idx)) => {
+                app.leave_inline_panel();
                 if app.directory_tree_mut().select_row_at(idx)
                     && app.directory_tree_mut().note_click(idx)
                 {
@@ -461,6 +491,13 @@ where
                 return Ok(());
             }
             match (app.view_mode(), down) {
+                // The wheel scrolls what it is over, focused or not.
+                (app::ViewMode::DirectoryTree, true) if hit == Some(HitTarget::InlinePanel) => {
+                    app.diff_mut().scroll_down()
+                }
+                (app::ViewMode::DirectoryTree, false) if hit == Some(HitTarget::InlinePanel) => {
+                    app.diff_mut().scroll_up()
+                }
                 (app::ViewMode::DirectoryTree, true) => app.directory_tree_mut().select_next(),
                 (app::ViewMode::DirectoryTree, false) => app.directory_tree_mut().select_prev(),
                 (app::ViewMode::FileDiff, true) => app.diff_mut().scroll_down(),
@@ -484,6 +521,65 @@ where
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    /// Focused on the inline panel, `j` scrolls it, `Esc` returns focus to
+    /// the tree before it would clear a filter or quit, and `Shift+Tab`
+    /// cycles focus backward.
+    #[tokio::test]
+    async fn keys_follow_focus_on_the_inline_panel() {
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        for name in ["a.txt", "b.txt"] {
+            std::fs::write(left.path().join(name), "keep\nleft\n").unwrap();
+            std::fs::write(right.path().join(name), "keep\nright\n").unwrap();
+        }
+        let mut app = App::new(left.path().into(), right.path().into());
+        let row = |name: &str| crate::app::FlatRow {
+            relative_path: name.into(),
+            name: name.into(),
+            state: crate::diff::DiffState::DifferentSameTime,
+            left: Some(crate::test_support::file_info(false)),
+            right: Some(crate::test_support::file_info(false)),
+            ..Default::default()
+        };
+        app.directory_tree_mut()
+            .set_flat_rows(vec![row("a.txt"), row("b.txt")]);
+        app.apply_filter();
+        app.toggle_inline_file_diff();
+        app.prepare_tree_viewport(20, true);
+        app.sync_inline_file_diff();
+        app.finish_file_diff_load();
+        app.toggle_diff_show_full();
+        app.diff_mut().set_frame(1, 80);
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 40)).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::channel(8);
+        let press = |code| KeyEvent::new(code, crossterm::event::KeyModifiers::NONE);
+
+        handle_key(press(KeyCode::BackTab), &mut app, &mut terminal, tx.clone())
+            .await
+            .unwrap();
+        assert!(app.inline_panel_focused(), "Shift+Tab from the left pane");
+
+        handle_key(
+            press(KeyCode::Char('j')),
+            &mut app,
+            &mut terminal,
+            tx.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(app.diff().scroll(), 1, "scrolled the panel");
+        assert_eq!(app.directory_tree().selected_idx(), 0, "not the tree");
+
+        app.directory_tree_mut().toggle_diffs_only();
+        app.directory_tree_mut().commit();
+        handle_key(press(KeyCode::Esc), &mut app, &mut terminal, tx.clone())
+            .await
+            .unwrap();
+        assert!(!app.inline_panel_focused());
+        assert!(app.directory_tree().diffs_only(), "the filter stays");
+        assert!(!app.should_quit());
+    }
 
     #[tokio::test]
     async fn enter_shows_loading_before_any_file_read() {

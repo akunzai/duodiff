@@ -104,8 +104,13 @@ Navigation
   {collapse_expand_all}collapse / expand every directory{expand_all_alias}
   {next_prev_difference}jump to the next / previous difference, expanding
                  the directories above it{next_prev_difference_alias}
-  {toggle_focus}switch focus between the left and right panes
+  {toggle_focus}cycle focus: left pane, right pane, inline File Diff
+                 panel while it is shown (Shift+Tab: backward)
   {focus_left_right}jump focus directly to the left / right pane
+  {focus_inline}focus the inline File Diff panel; it then answers the
+                 File Diff keys, and Esc returns to the tree
+  {other_pane}move the other pane down / up: the panel from a tree
+                 pane, the tree from the panel
 
 Row states
   =              no difference found by the active scan mode
@@ -178,6 +183,15 @@ Actions
                     "{} / {}",
                     help_key(keymap, Command::FocusLeft),
                     help_key(keymap, Command::FocusRight)
+                ),
+                HELP_COL
+            ),
+            focus_inline = help_line_key(keymap, Command::FocusInlinePanel),
+            other_pane = help_key_col(
+                &format!(
+                    "{} / {}",
+                    help_key(keymap, Command::OtherPaneDown),
+                    help_key(keymap, Command::OtherPaneUp)
                 ),
                 HELP_COL
             ),

@@ -23,3 +23,8 @@ presentation.
   their existing seams (ADR-0001 and ADR-0002). Frame preparation does not
   initiate loads.
 - Sessions started on two files still have no Directory Tree (ADR-0004).
+- Staged edits, undo, and scroll belong to the session, so they carry across
+  the two presentations: opening full-screen File Diff on the panel's row
+  reuses its session, and leaving it while the panel is shown keeps it.
+- Focused, the panel answers File Diff's bindings first and the Directory
+  Tree's for the rest, so the two screens' Commands never need a third table.
