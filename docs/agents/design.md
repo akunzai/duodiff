@@ -118,5 +118,5 @@ path, and one demo. Keep the feature tour, the key reference, and the settings
 table in focused docs. Document released behavior, not plans.
 
 The demo uses fixed fixture data, dimensions, theme, timing, and output paths,
-and must not expose local usernames or home paths. Re-record it once per release
-— see [RELEASING.md](../../RELEASING.md), not per issue or PR.
+and must not expose local usernames or home paths. When to re-record it:
+`docs/agents/change-gates.md`.
