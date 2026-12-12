@@ -2120,6 +2120,58 @@ mod tests {
         }
     }
 
+    /// The focused tree pane's border carries `border_focus` and the other
+    /// `dim`, in both themes, and the two swap with the focus. The colour
+    /// bytes crossterm emits for them are checked in a real terminal by
+    /// `scripts/terminal-check.ts`.
+    #[test]
+    fn focused_tree_pane_border_is_green_and_swaps_with_focus() {
+        use crate::theme::{Theme, ThemeChoice};
+
+        fn corner_colours(terminal: &Terminal<TestBackend>) -> (Color, Color) {
+            let buffer = terminal.backend().buffer();
+            let width = buffer.area.width;
+            let y = (0..buffer.area.height)
+                .find(|&y| {
+                    let row: String = (0..width).map(|x| buffer[(x, y)].symbol()).collect();
+                    row.contains("[1]") && row.contains("[2]")
+                })
+                .expect("a row carries the pane titles");
+            let corners: Vec<Color> = (0..width)
+                .map(|x| &buffer[(x, y)])
+                .filter(|cell| matches!(cell.symbol(), "┌" | "╭"))
+                .map(|cell| cell.fg)
+                .collect();
+            assert_eq!(corners.len(), 2, "two tree panes on the title row");
+            (corners[0], corners[1])
+        }
+
+        for (choice, theme) in [
+            (ThemeChoice::Dark, Theme::DARK),
+            (ThemeChoice::Light, Theme::LIGHT),
+        ] {
+            let mut app = App::new(PathBuf::from("/left"), PathBuf::from("/right"));
+            app.set_theme(choice);
+            let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+
+            app.focus_left_pane();
+            draw_frame(&mut terminal, &mut app);
+            assert_eq!(
+                corner_colours(&terminal),
+                (theme.border_focus, theme.dim),
+                "{choice:?}: left focused"
+            );
+
+            app.focus_right_pane();
+            draw_frame(&mut terminal, &mut app);
+            assert_eq!(
+                corner_colours(&terminal),
+                (theme.dim, theme.border_focus),
+                "{choice:?}: right focused"
+            );
+        }
+    }
+
     /// How long one File Diff frame takes on a large diff: 100k rows, every
     /// tenth a changed pair, wrapped. Not a gate — run it by name with
     /// `--ignored --nocapture` and compare the printed time across changes.

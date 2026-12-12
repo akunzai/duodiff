@@ -34,3 +34,7 @@ run = "cargo run"
 [tasks.demo]
 description = "Regenerate all demo media (GIF + still PNGs)"
 run = "tcut scripts/demo.video.ts"
+
+[tasks.terminal-check]
+description = "Real-terminal check of raw mode, colour, NO_COLOR, exit, and editor handoff"
+run = "tcut record scripts/terminal-check.ts"
