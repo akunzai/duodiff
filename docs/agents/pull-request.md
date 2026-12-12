@@ -72,8 +72,8 @@ structure. What follows only adds what it does not say.
    Produce the file first. A tcut script renders the TUI to a PNG or GIF
    at a path you choose — never at the committed `website/` paths, see
    `docs/demo.md`. For a before-and-after that needs no image at all,
-   paste the two pane renders from `herdr pane read --format text` as
-   fenced code blocks: every duodiff row state is legible in monochrome
+   paste the two screen texts — tcut's `t.screen()`, or `hc read` in an
+   `hc` terminal — as fenced code blocks: every duodiff row state is legible in monochrome
    by design, so the text carries the same evidence.
 
    An attached screenshot is not a repo asset, so attach freely. The

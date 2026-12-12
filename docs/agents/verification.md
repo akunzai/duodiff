@@ -31,15 +31,15 @@ touching the terminal. A green build is not that proof.
 | Release build | `cargo build --locked --release` |
 | Binary startup | `./target/release/duodiff --check` |
 | Interactive run | `cargo run -- <left_dir> <right_dir>` |
+| Real-terminal check | `mise run terminal-check` |
 
 **A flaky test gets its cause fixed.** A sleep, a retry until green, or a
 skip only hides it. Where the cause cannot be found, delete the test and say
 why in the request, so the gap is on the record rather than in the suite.
 
 The interactive run needs a real terminal. An agent confirms on-screen
-behaviour in a Herdr pane instead — see Real-terminal checks below, which
-also says when that pass is required — and falls back to the headless
-harness under Capturing evidence when Herdr is unavailable.
+behaviour with `mise run terminal-check` instead — see Real-terminal checks
+below, which also says when that pass is required.
 
 ## Human prerequisites
 
@@ -89,7 +89,7 @@ crates.io publish — happens after the tag, per `RELEASING.md`.
   `git checkout -- website/`.
 - UI locale: not applicable, the TUI has one language (English).
 
-## Real-terminal checks in a Herdr pane
+## Real-terminal checks
 
 **Required, not optional**, when a change touches the terminal seam the
 test suite cannot reach:
@@ -103,50 +103,45 @@ test suite cannot reach:
 
 Any other change stops at the gate. This binds agents and maintainers
 only. CONTRIBUTING.md asks contributors for `mise run check` and nothing
-more, because Herdr is not in the pinned toolchain and CI cannot run it.
-
-Check availability first. Both must succeed:
+more.
 
 ```sh
-test "${HERDR_ENV:-}" = 1 && command -v herdr
+mise run terminal-check
 ```
 
-Outside a Herdr-managed pane, record the behaviour under Not verified
-instead.
+<!-- drift:file scripts/terminal-check.ts -->
 
-The Herdr skill owns pane mechanics — splitting, focus, cleanup. What is
-duodiff's: run the binary against throwaway fixtures under a temporary
-`HOME` and `XDG_CONFIG_HOME`, so the developer's real config survives,
-and keep the fixtures out of any path that names them.
-
-```sh
-herdr pane run <pane> "env HOME=$FX/home XDG_CONFIG_HOME=$FX/home/.config \
-  ./target/debug/duodiff $FX/left $FX/right"
-herdr pane wait-output <pane> --regex '<a row you expect>' --timeout 30000
-```
-
-Read back with the source that fits: `--source visible --format ansi`
-when colour or a focused border is the evidence, `--format text` for row
-content. Drive the TUI with `herdr pane send-text <pane> "<key>"`.
-
-What this covers, and what proves each one:
+It needs only the toolchain `mise install` provisions, so it runs the same
+from Herdr, an `hc` terminal, or a plain shell. `scripts/terminal-check.ts`
+builds the debug binary and drives it with tcut in a headless Ghostty on a
+real PTY, against throwaway fixtures under a temporary `HOME` and
+`XDG_CONFIG_HOME`. It then checks the recorded `.cast`, which keeps every
+escape sequence, prints one `PASS` or `FAIL` line per row below, and exits
+non-zero on any failure, keeping the cast for inspection. Run it with
+`tcut record`, as the task does: `tcut test` writes no cast.
 
 | Behaviour | Proof |
 | --- | --- |
-| Raw mode and alternate screen | The tree renders in the pane at all |
-| Focus green (`docs/agents/tui.md`) | An ansi read shows SGR `38;5;2` on the focused pane border and `38;5;8` on the other; they swap on `1` / `2` |
-| `NO_COLOR` | Launch under `NO_COLOR=1`; an ansi read contains zero SGR sequences |
-| TTY recovery on exit | After `q`, a following `herdr pane run` executes and its output matches |
-| Editor handoff | Point `$EDITOR` and `$VISUAL` at a script that appends its arguments to a path, press `E`, confirm the file names the selected side's absolute path, then confirm the tree is drawn again |
+| Raw mode and alternate screen | The output enters the alternate screen (`?1049h`) and renders the tree |
+| Focus green (`docs/agents/tui.md`) | SGR `38;5;2` and `38;5;8` are drawn, and both again after `2` swaps the focus |
+| `NO_COLOR` | Under `NO_COLOR=1` the output carries no colour SGR parameter (`38`, `48`, `30`–`37`, `40`–`47`, `90`–`97`, `100`–`107`) |
+| TTY recovery on exit | `q` leaves the alternate screen and the shell runs the next command |
+| Editor handoff | `$EDITOR` and `$VISUAL` point at a stub that writes its arguments to a baked-in path; `E` hands it the right side's canonical path, then the tree is drawn again |
+
+Which pane gets which colour is logic, not terminal bytes, and
+`focused_tree_pane_border_is_green_and_swaps_with_focus` in `src/ui.rs`
+pins it in both themes on every `cargo test`.
 
 **`NO_COLOR` is not duodiff's own code.** Nothing under `src/` mentions
 it; crossterm honors it in its style layer. The behaviour
 `docs/agents/design.md` promises therefore rests on a dependency, and a
-crossterm bump can drop it with every test still green.
+crossterm bump can drop it with every test still green. Under `NO_COLOR`
+crossterm still writes SGR sequences — bold, and an empty `\e[;m` where a
+colour would be — so "no SGR at all" is the wrong proof.
 
-Bake the editor stub's output path into the script rather than passing it
-through an environment variable the stub may not inherit. A stub that
-writes nothing looks identical to a handoff that never happened.
+The stub's output path is baked into the script rather than passed through
+an environment variable the stub may not inherit. A stub that writes
+nothing looks identical to a handoff that never happened.
 
 ## Not verified
 
@@ -155,7 +150,8 @@ have already seen running, and report a check you skipped as untried, rather
 than recording it here as one this repo cannot run.
 
 - **Mouse capture negotiation** and **true-colour rendering across
-  emulators**. A Herdr pane exercises one emulator on one host.
+  emulators**. The terminal check exercises one emulator, headless
+  Ghostty, on one host.
 - **Windows paths** — ignore-separator handling, install-method
   detection, `$EDITOR` invocation. CI is the first place they run.
 - **The upgrade path** in `src/upgrade`, which reaches GitHub Releases
