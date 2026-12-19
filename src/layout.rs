@@ -300,7 +300,7 @@ pub fn tree_layout(inputs: &TreeLayoutInputs, area: Rect) -> TreeLayout {
         Some((tree_area, area)) => {
             let diff = inputs
                 .inline_diff
-                .map(|diff| diff_layout(&diff, inner(area)));
+                .map(|diff| inline_diff_layout(&diff, inner(area)));
             (tree_area, Some(InlinePanelLayout { area, diff }))
         }
         None => (chunks[1], None),
@@ -374,8 +374,18 @@ impl DiffLayout {
 }
 
 pub fn diff_layout(inputs: &DiffLayoutInputs, area: Rect) -> DiffLayout {
+    layout_diff(inputs, area, 1)
+}
+
+/// File Diff inside the Inline panel: no top bar of its own, so the diff
+/// starts on the panel's first row (#466).
+fn inline_diff_layout(inputs: &DiffLayoutInputs, area: Rect) -> DiffLayout {
+    layout_diff(inputs, area, 0)
+}
+
+fn layout_diff(inputs: &DiffLayoutInputs, area: Rect, top_bar_rows: u16) -> DiffLayout {
     let show_identical = !inputs.has_changes && inputs.has_pair;
-    let header_height = if show_identical { 2 } else { 1 };
+    let header_height = top_bar_rows + u16::from(show_identical);
     let footer_height = inputs.footer_rows;
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -388,7 +398,7 @@ pub fn diff_layout(inputs: &DiffLayoutInputs, area: Rect) -> DiffLayout {
         .split(area);
     let header = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(0)])
+        .constraints([Constraint::Length(top_bar_rows), Constraint::Min(0)])
         .split(chunks[0]);
     let info = Layout::default()
         .direction(Direction::Horizontal)
@@ -996,6 +1006,43 @@ mod tests {
         hit_test(screen, AREA, at.x, at.y)
     }
 
+    /// The Inline panel is not a Screen, so it has no Back to close it
+    /// with: it paints no close button, which would not be a close target
+    /// (#466).
+    #[test]
+    fn the_inline_panel_paints_no_close_button() {
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        std::fs::write(left.path().join("a.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(right.path().join("a.txt"), "one\nTWO\n").unwrap();
+        let mut app = App::new(left.path().to_path_buf(), right.path().to_path_buf());
+        let info = crate::test_support::file_info(false);
+        app.directory_tree_mut()
+            .set_flat_rows(vec![crate::app::FlatRow {
+                relative_path: PathBuf::from("a.txt"),
+                name: "a.txt".to_string(),
+                left: Some(info.clone()),
+                right: Some(info),
+                ..Default::default()
+            }]);
+        app.apply_filter();
+        app.toggle_inline_file_diff();
+        app.sync_inline_file_diff();
+        app.finish_file_diff_load();
+        crate::view::prepare_frame(&mut app, AREA);
+        let screen = crate::view::assemble(&app);
+        let BaseScreenView::DirectoryTree(view) = &screen.base else {
+            panic!("on the Directory Tree");
+        };
+        assert!(
+            tree_layout(&view.layout_inputs, AREA)
+                .inline
+                .is_some_and(|panel| panel.diff.is_some()),
+            "the panel shows its diff"
+        );
+        assert_eq!(painted_close_buttons(&screen), Vec::new());
+    }
+
     /// Every close button the painter draws is a close target on all three of
     /// its cells, on every screen that has one.
     #[test]
@@ -1384,6 +1431,28 @@ mod tests {
             assert!(rect.bottom() <= border.bottom() && rect.right() <= border.right());
         }
         assert_eq!(diff.footer.height, 0, "the panel has no footer of its own");
+    }
+
+    /// The panel has no top bar of its own: its diff starts on the first
+    /// row inside the border instead of leaving it blank (#466).
+    #[test]
+    fn the_inline_diff_starts_on_the_panels_first_inner_row() {
+        let inputs = TreeLayoutInputs {
+            footer_rows: 1,
+            inline_panel_requested: true,
+            inline_panel_percent: 50,
+            inline_diff: Some(DiffLayoutInputs {
+                has_changes: true,
+                has_pair: true,
+                footer_rows: 0,
+            }),
+        };
+        let panel = tree_layout(&inputs, Rect::new(0, 0, 80, 30))
+            .inline
+            .expect("tall enough for both");
+        let diff = panel.diff.expect("the panel's diff is ready");
+        assert_eq!(diff.info_left.y, inner(panel.area).y);
+        assert_eq!(diff.top_bar.height, 0);
     }
 
     #[test]
