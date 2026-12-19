@@ -322,8 +322,8 @@ pub fn draw(f: &mut Frame, screen: &crate::view::ScreenView<'_>) {
             let layout = tree_layout(&view.layout_inputs, f.area());
             draw_top_bar_content(f, &screen.top_bar, layout.top_bar);
             draw_tree_content(f, &view.content, &layout);
-            if let (Some(area), Some(inline)) = (layout.inline, &view.inline) {
-                draw_inline_panel(f, inline, view.inline_focused, area, screen.top_bar.theme);
+            if let (Some(panel), Some(inline)) = (&layout.inline, &view.inline) {
+                draw_inline_panel(f, inline, view.inline_focused, panel, screen.top_bar.theme);
             }
             draw_footer(f, &view.footer, layout.footer);
         }
@@ -1104,9 +1104,6 @@ fn push_diff_display_cells(
 }
 
 /// Paint the inline File Diff panel below the Directory Tree panes: a
-/// bordered box with a placeholder, an unsupported-file message, or a
-/// one-line summary once the shared `FileDiffSession` is open on the row.
-/// Paint the inline File Diff panel below the Directory Tree panes: a
 /// bordered box with a placeholder, an unsupported-file message, or the same
 /// diff content full-screen File Diff paints, windowed to the panel's own
 /// height (ADR-0008).
@@ -1114,9 +1111,10 @@ fn draw_inline_panel(
     f: &mut Frame,
     view: &crate::view::InlinePanelView<'_>,
     focused: bool,
-    area: Rect,
+    panel: &crate::layout::InlinePanelLayout,
     theme: Theme,
 ) {
+    let area = panel.area;
     let title = Line::from(vec![
         Span::raw(" "),
         Span::styled("[3] ", Style::default().fg(theme.accent).bold()),
@@ -1146,13 +1144,15 @@ fn draw_inline_panel(
             f.render_widget(Paragraph::new(line), inner);
         }
         crate::view::InlinePanelView::Ready(diff_view) => {
-            let diff_inputs = crate::layout::DiffLayoutInputs {
-                has_changes: !diff_view.hunks.is_empty(),
-                has_pair: diff_view.info.is_some(),
-                footer_rows: 0,
-            };
-            let diff_layout = crate::layout::diff_layout(&diff_inputs, inner);
-            draw_diff_content(f, diff_view, &diff_layout);
+            // Laid out by `tree_layout` from the inputs frame preparation
+            // sized the viewport by, so the two cannot disagree.
+            debug_assert!(
+                panel.diff.is_some(),
+                "a Ready panel is laid out with its diff"
+            );
+            if let Some(diff_layout) = &panel.diff {
+                draw_diff_content(f, diff_view, diff_layout);
+            }
         }
     }
 }
@@ -2728,6 +2728,7 @@ mod tests {
             footer_rows: 1,
             inline_panel_requested: false,
             inline_panel_percent: 50,
+            inline_diff: None,
         };
         let layout = tree_layout(&inputs, Rect::new(0, 0, 120, 20));
         let view = FooterView {
@@ -3742,6 +3743,7 @@ mod tests {
             right: Rect::new(59, 1, 61, 16),
             footer: Rect::new(0, 17, 120, 3),
             inline: None,
+            inline_fits: false,
         };
 
         terminal
@@ -3794,6 +3796,7 @@ mod tests {
             right: Rect::new(59, 1, 61, 16),
             footer: Rect::new(0, 17, 120, 3),
             inline: None,
+            inline_fits: false,
         };
 
         terminal
@@ -3838,6 +3841,7 @@ mod tests {
             right: Rect::new(17, 1, 13, 8),
             footer: Rect::new(0, 9, 30, 1),
             inline: None,
+            inline_fits: false,
         };
 
         terminal
@@ -3864,6 +3868,7 @@ mod tests {
             footer_rows: 2,
             inline_panel_requested: false,
             inline_panel_percent: 50,
+            inline_diff: None,
         };
         let layout = tree_layout(&inputs, Rect::new(0, 0, 120, 20));
         assert_eq!(
@@ -3945,6 +3950,7 @@ mod tests {
             right: Rect::new(59, 1, 61, 17),
             footer: Rect::new(0, 18, 120, 2),
             inline: None,
+            inline_fits: false,
         };
 
         terminal
@@ -4006,6 +4012,7 @@ mod tests {
             right: Rect::new(28, 1, 24, 10),
             footer: Rect::new(0, 11, 52, 1),
             inline: None,
+            inline_fits: false,
         };
 
         terminal
@@ -4043,6 +4050,7 @@ mod tests {
             footer_rows: 1,
             inline_panel_requested: false,
             inline_panel_percent: 50,
+            inline_diff: None,
         };
         let area = Rect::new(0, 0, 120, 20);
         let layout = tree_layout(&inputs, area);
@@ -4411,6 +4419,7 @@ mod tests {
             right: Rect::new(62, 1, 58, 18),
             footer: Rect::new(0, 19, 120, 1),
             inline: None,
+            inline_fits: false,
         };
 
         terminal
@@ -4462,6 +4471,7 @@ mod tests {
             footer_rows: 2,
             inline_panel_requested: false,
             inline_panel_percent: 50,
+            inline_diff: None,
         };
         let layout = tree_layout(&inputs, Rect::new(0, 0, 120, 20));
         let view = FooterView {
@@ -4522,6 +4532,7 @@ mod tests {
             footer_rows: 2,
             inline_panel_requested: false,
             inline_panel_percent: 50,
+            inline_diff: None,
         };
         let layout = tree_layout(&inputs, Rect::new(0, 0, 120, 20));
         let view = FooterView {
@@ -4584,6 +4595,7 @@ mod tests {
             footer_rows: 2,
             inline_panel_requested: false,
             inline_panel_percent: 50,
+            inline_diff: None,
         };
         let layout = tree_layout(&inputs, Rect::new(0, 0, width, 20));
         let view = FooterView {
@@ -4639,6 +4651,7 @@ mod tests {
             footer_rows: 2,
             inline_panel_requested: false,
             inline_panel_percent: 50,
+            inline_diff: None,
         };
         let layout = tree_layout(&inputs, Rect::new(0, 0, width, 20));
         let view = FooterView {
@@ -6454,6 +6467,7 @@ mod tests {
             right: Rect::new(62, 1, 58, 18),
             footer: Rect::new(0, 19, 120, 1),
             inline: None,
+            inline_fits: false,
         };
 
         terminal
@@ -6968,6 +6982,7 @@ mod tests {
             right: Rect::new(52, 1, 48, 18),
             footer: Rect::new(0, 19, 100, 1),
             inline: None,
+            inline_fits: false,
         };
         terminal
             .draw(|f| draw_footer(f, &footer_view, wide_layout.footer))
@@ -6989,6 +7004,7 @@ mod tests {
             right: Rect::new(22, 1, 18, 18),
             footer: Rect::new(0, 19, 40, 1),
             inline: None,
+            inline_fits: false,
         };
         med_term
             .draw(|f| draw_footer(f, &footer_view, med_layout.footer))
@@ -7007,6 +7023,7 @@ mod tests {
             right: Rect::new(14, 1, 11, 18),
             footer: Rect::new(0, 19, 25, 1),
             inline: None,
+            inline_fits: false,
         };
         narrow_term
             .draw(|f| draw_footer(f, &footer_view, narrow_layout.footer))

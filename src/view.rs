@@ -11,35 +11,13 @@ use std::time::SystemTime;
 pub fn prepare_frame(app: &mut App, area: ratatui::layout::Rect) {
     match app.view_mode() {
         ViewMode::DirectoryTree => {
-            let inputs = tree_layout_inputs(app);
-            let layout = crate::layout::tree_layout(&inputs, area);
-            // Whether the panel would fit, asked even while it shows nothing,
-            // so focus does not hinge on a load in flight.
-            let inline_fits = crate::layout::tree_layout(
-                &crate::layout::TreeLayoutInputs {
-                    inline_panel_requested: true,
-                    ..inputs
-                },
-                area,
-            )
-            .inline
-            .is_some();
-            app.prepare_tree_viewport(layout.left.height.saturating_sub(2) as usize, inline_fits);
-            if let (Some(rect), true) = (
-                layout.inline,
-                matches!(
-                    app.inline_file_diff_state(),
-                    crate::app::InlineFileDiffState::Ready
-                ),
-            ) {
-                let inputs = crate::layout::DiffLayoutInputs {
-                    has_changes: app.diff().has_changes(),
-                    has_pair: pair_info(app).is_some(),
-                    footer_rows: 0,
-                };
-                let (height, width) =
-                    crate::layout::diff_layout(&inputs, crate::layout::inner(rect))
-                        .pane_text_size();
+            let layout = crate::layout::tree_layout(&tree_layout_inputs(app), area);
+            app.prepare_tree_viewport(
+                layout.left.height.saturating_sub(2) as usize,
+                layout.inline_fits,
+            );
+            if let Some(diff) = layout.inline.and_then(|panel| panel.diff) {
+                let (height, width) = diff.pane_text_size();
                 app.prepare_diff_viewport(height, width);
             }
         }
@@ -829,11 +807,7 @@ pub(crate) fn tree(app: &App) -> TreeScreenView<'_> {
             theme: app.settings().theme(),
             is_filter_active: !filter.pattern().is_empty() || filter.diffs_only(),
         },
-        layout_inputs: crate::layout::TreeLayoutInputs {
-            footer_rows: footer.height(),
-            inline_panel_requested: inline.is_some(),
-            inline_panel_percent: app.settings().saved().inline_diff_height_percent,
-        },
+        layout_inputs: tree_layout_inputs_for(app, &footer),
         footer,
         inline,
         inline_focused: app.inline_panel_focused(),
@@ -944,10 +918,25 @@ fn pair_info(app: &App) -> Option<FilePairInfoView> {
 }
 
 pub(crate) fn tree_layout_inputs(app: &App) -> crate::layout::TreeLayoutInputs {
+    tree_layout_inputs_for(app, &footer(app, tree_footer_rows(app)))
+}
+
+/// The one place the Directory Tree's layout inputs come from, for frame
+/// preparation and the frame alike, the Inline panel's diff included.
+fn tree_layout_inputs_for(app: &App, footer: &FooterView<'_>) -> crate::layout::TreeLayoutInputs {
+    use crate::app::InlineFileDiffState;
+    let state = app.inline_file_diff_state();
     crate::layout::TreeLayoutInputs {
-        footer_rows: footer(app, tree_footer_rows(app)).height(),
-        inline_panel_requested: inline_panel(app).is_some(),
+        footer_rows: footer.height(),
+        inline_panel_requested: state != InlineFileDiffState::Hidden,
         inline_panel_percent: app.settings().saved().inline_diff_height_percent,
+        inline_diff: (state == InlineFileDiffState::Ready).then(|| {
+            crate::layout::DiffLayoutInputs {
+                has_changes: app.diff().has_changes(),
+                has_pair: pair_info(app).is_some(),
+                footer_rows: 0,
+            }
+        }),
     }
 }
 
@@ -1084,6 +1073,45 @@ mod tests {
     use super::*;
     use crate::app::{App, ViewMode};
     use std::path::PathBuf;
+
+    /// Frame preparation sizes File Diff's viewport by the Inline panel's
+    /// own diff layout, the one the painter draws into, so scrolling and
+    /// wrapping match what the panel shows.
+    #[test]
+    fn a_frame_sizes_the_diff_viewport_by_the_inline_panels_diff() {
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        std::fs::write(left.path().join("a.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(right.path().join("a.txt"), "one\nTWO\n").unwrap();
+        let mut app = App::new(left.path().to_path_buf(), right.path().to_path_buf());
+        app.directory_tree_mut().set_flat_rows(vec![FlatRow {
+            relative_path: PathBuf::from("a.txt"),
+            name: "a.txt".to_string(),
+            left: Some(crate::test_support::file_info(false)),
+            right: Some(crate::test_support::file_info(false)),
+            ..Default::default()
+        }]);
+        app.apply_filter();
+        app.toggle_inline_file_diff();
+        app.sync_inline_file_diff();
+        app.finish_file_diff_load();
+
+        let area = ratatui::layout::Rect::new(0, 0, 100, 30);
+        prepare_frame(&mut app, area);
+
+        let layout = crate::layout::tree_layout(&tree(&app).layout_inputs, area);
+        let diff = layout
+            .inline
+            .and_then(|panel| panel.diff)
+            .expect("the panel shows its diff");
+        let (height, width) = diff.pane_text_size();
+        assert_eq!(app.diff().visible_height(), height);
+        assert_eq!(
+            app.diff().content_width(),
+            crate::diff_view::diff_text_width(width, 2, 2),
+            "the text width left beside the gutter of the panel's pane"
+        );
+    }
 
     fn file_info() -> crate::diff::FileInfo {
         crate::diff::FileInfo {
