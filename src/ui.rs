@@ -331,6 +331,11 @@ pub fn draw(f: &mut Frame, screen: &crate::view::ScreenView<'_>) {
             let layout = diff_layout(&view.layout_inputs, f.area());
             draw_top_bar_content(f, &screen.top_bar, layout.top_bar);
             draw_diff_content(f, &view.content, &layout);
+            // Only the Screen has a close button: `[x]` is Back, which the
+            // Inline panel does not have (#466).
+            if view.content.info.is_some() {
+                draw_close_button(f, layout.right);
+            }
             draw_footer(f, &view.footer, layout.footer);
         }
         crate::view::BaseScreenView::Config(view) => {
@@ -1358,7 +1363,6 @@ pub fn draw_diff_content(f: &mut Frame, view: &DiffView<'_>, layout: &DiffLayout
 
     f.render_widget(left_p, layout.left);
     f.render_widget(right_p, layout.right);
-    draw_close_button(f, layout.right);
 }
 
 /// Build info spans (size + line ending style + SHA-256 hash) for the diff view info bar.
@@ -5547,8 +5551,12 @@ mod tests {
             show_identical: false,
         };
 
+        // Full-screen File Diff paints its close button over the right pane.
         terminal
-            .draw(|f| draw_diff_content(f, &view, &layout))
+            .draw(|f| {
+                draw_diff_content(f, &view, &layout);
+                draw_close_button(f, layout.right);
+            })
             .unwrap();
 
         let buffer = terminal.backend().buffer();
