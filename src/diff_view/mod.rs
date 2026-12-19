@@ -1,7 +1,7 @@
 //! The rows of the built-in side-by-side diff: how two texts align, where
 //! each row lands once wrapped, and where the change hunks are.
 
-pub(crate) mod paint;
+pub(crate) mod gutter;
 pub(crate) mod staging;
 
 use crate::side::Side;
@@ -77,8 +77,8 @@ pub fn diff_text_width(
     left_line_count: usize,
     right_line_count: usize,
 ) -> usize {
-    let left = paint::diff_gutter(left_line_count, pane_inner_width);
-    let right = paint::diff_gutter(right_line_count, pane_inner_width);
+    let left = gutter::diff_gutter(left_line_count, pane_inner_width);
+    let right = gutter::diff_gutter(right_line_count, pane_inner_width);
     pane_inner_width.saturating_sub(left.width.max(right.width))
 }
 
@@ -408,7 +408,7 @@ pub fn diff_hunk_row_ranges(diff_rows: &[DiffRow]) -> Vec<std::ops::Range<usize>
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::text::{LoadedText, TextRejection};
     use std::fs;
@@ -416,14 +416,14 @@ mod tests {
     use std::path::Path;
     use tempfile::NamedTempFile;
 
-    pub(super) fn line(tag: ChangeTag, text: &str) -> DiffLine {
+    pub(crate) fn line(tag: ChangeTag, text: &str) -> DiffLine {
         DiffLine {
             tag,
             text: text.to_string(),
         }
     }
 
-    pub(super) fn pair(left: Option<DiffLine>, right: Option<DiffLine>) -> DiffRow {
+    pub(crate) fn pair(left: Option<DiffLine>, right: Option<DiffLine>) -> DiffRow {
         DiffRow::from((left, right))
     }
 
@@ -751,12 +751,7 @@ mod tests {
     #[test]
     fn test_compare_texts_unequal_replacement_aligns_independent_indices() {
         let rows = compare_texts("a\nold1\nold2\nz\n", "a\nnew1\nz\n", true, 3);
-        let replacements: Vec<_> = rows
-            .iter()
-            .filter(|row| {
-                paint::is_replacement_pair(&row.left, &row.right) || diff_row_is_change(row)
-            })
-            .collect();
+        let replacements: Vec<_> = rows.iter().filter(|row| diff_row_is_change(row)).collect();
         assert!(
             replacements.len() >= 2,
             "two deleted lines against one insert: {rows:?}"
