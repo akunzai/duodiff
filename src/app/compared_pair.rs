@@ -258,38 +258,40 @@ impl App {
     /// Screen is above the Directory Tree, or else the selected row. `None` in
     /// a Directory Tree session with nothing selected.
     ///
-    /// The inline panel keeps the session open on the Directory Tree, where
-    /// `opened_row` can lag the selection; there the selection decides.
+    /// The Inline panel keeps the session open on the Directory Tree, where
+    /// the opened row can lag the selection; there the selection decides.
     pub(crate) fn compared_pair(&self) -> Option<ComparedPair<'_>> {
-        match &self.file_pair {
-            Some(pair) => Some(ComparedPair::Files {
-                pair,
-                info: &self.file_pair_info,
-            }),
-            None => self
-                .navigation
-                .is_above(ViewMode::FileDiff, ViewMode::DirectoryTree)
-                .then(|| self.file_diff.opened_row())
-                .flatten()
-                .or_else(|| self.selected_row())
-                .map(|row| ComparedPair::Row {
-                    row,
-                    roots: self.roots.as_ref().map(|root| root.path.as_path()),
-                }),
-        }
+        self.pair_on_row(
+            self.navigation
+                .is_above(ViewMode::FileDiff, ViewMode::DirectoryTree),
+        )
     }
 
     /// The pair File Diff's session reads and writes: the row it opened, or
     /// else the Compared pair. A save writes here even when the tree
     /// selection has moved on, as it has when a row change asks to save first.
     pub(crate) fn session_pair(&self) -> Option<ComparedPair<'_>> {
-        match (&self.file_pair, self.file_diff.opened_row()) {
-            (None, Some(row)) => Some(ComparedPair::Row {
+        self.pair_on_row(true)
+    }
+
+    /// The one rule both answers share: a file pair is always itself;
+    /// otherwise the row File Diff opened when `prefer_opened` and the
+    /// session has one, or else the selected row.
+    fn pair_on_row(&self, prefer_opened: bool) -> Option<ComparedPair<'_>> {
+        if let Some(pair) = &self.file_pair {
+            return Some(ComparedPair::Files {
+                pair,
+                info: &self.file_pair_info,
+            });
+        }
+        prefer_opened
+            .then(|| self.file_diff.opened_row())
+            .flatten()
+            .or_else(|| self.selected_row())
+            .map(|row| ComparedPair::Row {
                 row,
                 roots: self.roots.as_ref().map(|root| root.path.as_path()),
-            }),
-            _ => self.compared_pair(),
-        }
+            })
     }
 
     /// Plan an external diff of the Compared pair with the tool the settings
