@@ -32,3 +32,7 @@ the result lands, not which presentation started it.
   filesystem; `App` tests cover only the wiring.
 - The staged-edits question on a row change stays a Commands confirmation
   (ADR-0003); the panel only says that one is needed.
+- The same pass settles the panel's focus request: one left waiting on a
+  row the panel is not shown for is forgotten once the selection leaves
+  that row, however it moved (key, Palette, or mouse). `J`/`K` ask again
+  on each move, so they walk past directories to the next file.

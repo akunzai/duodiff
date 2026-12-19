@@ -2842,8 +2842,23 @@ mod tests {
         sync_inline(&mut harness);
         assert!(!harness.app.inline_panel_focused());
 
-        harness.app.settle_tree_focus();
         harness.app.directory_tree_mut().select_next();
+        sync_inline(&mut harness);
+        assert_eq!(harness.app.selected_relative_path(), Some("c.txt".into()));
+        assert!(!harness.app.inline_panel_focused());
+    }
+
+    /// The same holds however the selection moves: the Palette's Next
+    /// Difference runs no key, and still leaves focus on the tree.
+    #[test]
+    fn a_palette_move_does_not_hand_focus_to_the_panel_either() {
+        let (mut harness, _left, _right) = inline_panel_harness();
+        harness.run(Command::FocusInlinePanel);
+        harness.run(Command::OtherPaneDown);
+        sync_inline(&mut harness);
+        assert_eq!(harness.app.selected_relative_path(), Some("b".into()));
+
+        harness.run(Command::NextDifference);
         sync_inline(&mut harness);
         assert_eq!(harness.app.selected_relative_path(), Some("c.txt".into()));
         assert!(!harness.app.inline_panel_focused());

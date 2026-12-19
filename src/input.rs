@@ -214,18 +214,6 @@ where
         .keymap()
         .action_for_key(app.input_screen(), &key)
         .or_else(|| app.keymap().action_for_key(app.view_mode(), &key));
-    // Only `J`/`K` keep a focus request the panel is not honoring yet; other
-    // screens leave it for the return to the tree.
-    if app.view_mode() == app::ViewMode::DirectoryTree
-        && !matches!(
-            action,
-            Some(KeyAction::Command(
-                crate::commands::Command::OtherPaneDown | crate::commands::Command::OtherPaneUp
-            ))
-        )
-    {
-        app.settle_tree_focus();
-    }
 
     // Keys taken only in some states, so they stay bindable otherwise.
     match app.view_mode() {
