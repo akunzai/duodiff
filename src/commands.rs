@@ -618,8 +618,6 @@ fn staged_save_prompt(app: &App) -> app::ConfirmModal {
     }
 }
 
-/// The dirty gate before `after` would close File Diff's session: save,
-/// discard, or stay.
 /// Whether running `command` now would drop staged edits that are not
 /// written yet, so it must ask first. The one list of Commands the
 /// staged-changes question guards.
@@ -641,6 +639,8 @@ fn must_settle_staged(app: &App, command: Command) -> bool {
     }
 }
 
+/// The question before something would drop File Diff's staged edits: save,
+/// discard, or stay.
 fn staged_close_prompt(app: &App) -> app::ConfirmModal {
     app::ConfirmModal {
         title: "Staged changes not saved".to_string(),
@@ -3038,6 +3038,29 @@ mod tests {
                 "never overwritten"
             );
         }
+    }
+
+    /// A save conflict's way out carries on with the held Command too:
+    /// Discard after the conflict still quits.
+    #[test]
+    fn discarding_after_a_save_conflict_runs_the_held_command() {
+        let (mut harness, _left, right) = staged_inline_harness();
+        harness.run(Command::FocusLeft);
+        std::fs::write(right.path().join("a.txt"), "changed elsewhere\n").unwrap();
+        harness.ask(Command::Quit);
+        harness.answer(app::ConfirmAction::SaveStagedThen);
+        let modal = prompt(&harness);
+        assert_eq!(modal.title, "Files changed on disk");
+        assert_eq!(
+            harness.answer(modal.choices[0].action.clone()),
+            Outcome::ExitRequested
+        );
+        assert!(harness.app.should_quit());
+        assert_eq!(
+            std::fs::read_to_string(right.path().join("a.txt")).unwrap(),
+            "changed elsewhere\n",
+            "never overwritten"
+        );
     }
 
     /// The staged-changes question guards each Command that would drop the

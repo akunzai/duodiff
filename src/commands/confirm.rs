@@ -139,9 +139,9 @@ impl Commands {
     /// Write the staged buffers, then rescan the tree so the row states follow.
     ///
     /// A conflict writes nothing and asks again, naming the paths that moved:
-    /// it is the one effect that answers with another question. `then_leave`
-    /// carries on with what a gate held back only once the write actually
-    /// succeeded (Issue #235).
+    /// it is the one effect that answers with another question. `then` carries
+    /// on with what a gate held back only once the write actually succeeded
+    /// (Issue #235).
     fn save_staged(
         &mut self,
         app: &mut App,
