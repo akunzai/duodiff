@@ -979,6 +979,29 @@ mod tests {
         );
     }
 
+    /// Every Setting the config file takes is documented: a row in the
+    /// guide's settings table and an entry in `config.example.toml`, commented
+    /// out or not. `[keys]` has its own section in both.
+    #[test]
+    fn every_setting_is_documented_in_the_guide_and_the_example() {
+        let defaults = toml::Table::try_from(AppSettings::default()).unwrap();
+        let guide = include_str!("../docs/CONFIGURATION.md");
+        let example = include_str!("../config.example.toml");
+        let missing: Vec<&str> = defaults
+            .keys()
+            .map(String::as_str)
+            .filter(|key| *key != "keys")
+            .filter(|key| {
+                !guide.contains(&format!("| `{key}` |"))
+                    || !example.lines().any(|line| {
+                        line.trim_start_matches(['#', ' '])
+                            .starts_with(&format!("{key} ="))
+                    })
+            })
+            .collect();
+        assert!(missing.is_empty(), "undocumented settings: {missing:?}");
+    }
+
     #[test]
     fn scan_mode_defaults_to_fast_when_absent() {
         let parsed: AppSettings = toml::from_str("check_updates = true\n").unwrap();

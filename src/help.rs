@@ -147,7 +147,7 @@ Actions
   {toggle_scan}switch Fast / Precise scan mode (persists, then re-scans)
   {refresh}force a manual re-scan
   {toggle_inline_panel}show or hide the inline File Diff panel below the panes
-  {resize_inline_panel}grow / shrink the inline panel by 5% (20-80%, persisted)
+  {resize_inline_panel}grow / shrink the inline panel by {step}% ({min}-{max}%, persisted)
   {swap_paths}swap the left and right directories
   {filter}open the filter bar; every printable character is typed
                  into the query (Ctrl+f: toggle diffs-only,
@@ -214,6 +214,9 @@ Actions
                 ),
                 HELP_COL
             ),
+            step = crate::settings::INLINE_DIFF_HEIGHT_STEP,
+            min = crate::settings::INLINE_DIFF_HEIGHT_MIN,
+            max = crate::settings::INLINE_DIFF_HEIGHT_MAX,
             swap_paths = help_line_key(keymap, Command::SwapPaths),
             filter = help_line_key(keymap, Command::Filter),
             help = help_line_key(keymap, Command::Help),
