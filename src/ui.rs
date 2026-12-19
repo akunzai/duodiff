@@ -2220,14 +2220,12 @@ mod tests {
             crate::app::ConfirmChoice {
                 key: 's',
                 label: "Save".to_string(),
-                action: crate::app::ConfirmAction::SaveStagedThen(crate::app::AfterStaged::Leave),
+                action: crate::app::ConfirmAction::SaveStagedThen,
             },
             crate::app::ConfirmChoice {
                 key: 'd',
                 label: "Discard".to_string(),
-                action: crate::app::ConfirmAction::DiscardStagedThen(
-                    crate::app::AfterStaged::Leave,
-                ),
+                action: crate::app::ConfirmAction::DiscardStagedThen,
             },
             crate::app::ConfirmChoice {
                 key: 'c',

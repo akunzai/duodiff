@@ -6,7 +6,7 @@
 //! but only this module shows or closes it, so the dialog on screen and the
 //! approval it waits for never disagree. Each effect reports its canonical
 //! [`Outcome`] itself; writing to disk goes through `write`.
-use super::{copy_prompt, save_conflict_prompt, Commands, Outcome};
+use super::{copy_prompt, save_conflict_prompt, Commands, Held, Outcome, TerminalHandoff};
 use crate::app::{self, App};
 
 /// The approval a confirm dialog is waiting for, which its answer must still
@@ -55,6 +55,7 @@ impl Commands {
         &mut self,
         app: &mut App,
         action: app::ConfirmAction,
+        terminal: &mut dyn TerminalHandoff,
     ) -> Outcome {
         // Whatever the answer, the question is settled: the dialog closes and
         // its approval is spent.
@@ -63,7 +64,7 @@ impl Commands {
         app.dismiss_confirm();
         // Staying put on a row change means selecting the edits' row again;
         // left elsewhere, the question would only come straight back.
-        if action == app::ConfirmAction::Cancel && gate == Some(app::AfterStaged::ChangeRow) {
+        if action == app::ConfirmAction::Cancel && gate == Some(Held::RowChange) {
             app.return_to_staged_row();
         }
         let direction = match action {
@@ -101,19 +102,27 @@ impl Commands {
         }
         match direction.and_then(|direction| app.plan_copy(direction).ok()) {
             Some(plan) => copy_planned(app, &plan),
-            None => self.run_approved(app, action),
+            None => self.run_approved(app, action, gate, terminal),
         }
     }
 
     /// Run the work a confirmed dialog approved, other than a copy, which runs
     /// the plan the answer matched through [`copy_planned`].
-    fn run_approved(&mut self, app: &mut App, action: app::ConfirmAction) -> Outcome {
+    fn run_approved(
+        &mut self,
+        app: &mut App,
+        action: app::ConfirmAction,
+        held: Option<Held>,
+        terminal: &mut dyn TerminalHandoff,
+    ) -> Outcome {
         match action {
-            app::ConfirmAction::SaveStaged => self.save_staged(app, None),
-            app::ConfirmAction::SaveStagedThen(after) => self.save_staged(app, Some(after)),
-            app::ConfirmAction::DiscardStagedThen(after) => {
+            app::ConfirmAction::SaveStaged => self.save_staged(app, None, terminal),
+            app::ConfirmAction::SaveStagedThen => self.save_staged(app, held, terminal),
+            app::ConfirmAction::DiscardStagedThen => {
                 app.discard_staged();
-                continue_after(app, after)
+                held.map_or(Outcome::Completed, |held| {
+                    self.continue_after(app, held, terminal)
+                })
             }
             app::ConfirmAction::ReloadDiscardStaged => {
                 match app.reload_file_diff(Some("Reloaded from disk; staged changes discarded")) {
@@ -130,13 +139,20 @@ impl Commands {
     /// Write the staged buffers, then rescan the tree so the row states follow.
     ///
     /// A conflict writes nothing and asks again, naming the paths that moved:
-    /// it is the one effect that answers with another question. `then_leave`
-    /// carries on with what a gate held back only once the write actually
-    /// succeeded (Issue #235).
-    fn save_staged(&mut self, app: &mut App, then: Option<app::AfterStaged>) -> Outcome {
+    /// it is the one effect that answers with another question. `then` carries
+    /// on with what a gate held back only once the write actually succeeded
+    /// (Issue #235).
+    fn save_staged(
+        &mut self,
+        app: &mut App,
+        then: Option<Held>,
+        terminal: &mut dyn TerminalHandoff,
+    ) -> Outcome {
         match app.save_staged() {
             Ok(app::StagedSave::Written) => {
-                let outcome = then.map_or(Outcome::Completed, |after| continue_after(app, after));
+                let outcome = then.map_or(Outcome::Completed, |held| {
+                    self.continue_after(app, held, terminal)
+                });
                 app.request_rescan();
                 match outcome {
                     Outcome::Completed => Outcome::Message {
@@ -155,35 +171,31 @@ impl Commands {
             },
         }
     }
-}
 
-/// Carry on with what a staged-changes gate held back, its edits now saved
-/// or discarded.
-fn continue_after(app: &mut App, after: app::AfterStaged) -> Outcome {
-    match after {
-        app::AfterStaged::Leave => app.leave_file_diff(),
-        // The next sync opens the row the selection moved to.
-        app::AfterStaged::ChangeRow => app.close_inline_session(),
-        app::AfterStaged::HidePanel => {
-            app.close_inline_session();
-            app.toggle_inline_file_diff();
-            return Outcome::Message {
-                text: "Inline File Diff panel hidden".to_string(),
-            };
-        }
-        app::AfterStaged::Quit => {
-            app.request_quit();
-            return Outcome::ExitRequested;
-        }
-        app::AfterStaged::SwapPaths => {
-            app.swap_paths();
-            app.request_rescan();
-            return Outcome::Message {
-                text: "Swapped left ↔ right".to_string(),
-            };
+    /// Carry on with what a staged-changes question held back, its edits now
+    /// saved or discarded: the Command runs again through every check it
+    /// would have met unasked, so it behaves and reports as it would have
+    /// with nothing staged.
+    fn continue_after(
+        &mut self,
+        app: &mut App,
+        held: Held,
+        terminal: &mut dyn TerminalHandoff,
+    ) -> Outcome {
+        match held {
+            // The next sync opens the row the selection moved to.
+            Held::RowChange => {
+                app.close_inline_session();
+                Outcome::Completed
+            }
+            Held::Command(command) => {
+                self.run_command(app, command, terminal)
+                    .unwrap_or_else(|error| Outcome::Failed {
+                        message: error.to_string(),
+                    })
+            }
         }
     }
-    Outcome::Completed
 }
 
 fn reload_failed(error: String) -> Outcome {
