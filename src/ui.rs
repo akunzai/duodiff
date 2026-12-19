@@ -1146,6 +1146,10 @@ fn draw_inline_panel(
         crate::view::InlinePanelView::Ready(diff_view) => {
             // Laid out by `tree_layout` from the inputs frame preparation
             // sized the viewport by, so the two cannot disagree.
+            debug_assert!(
+                panel.diff.is_some(),
+                "a Ready panel is laid out with its diff"
+            );
             if let Some(diff_layout) = &panel.diff {
                 draw_diff_content(f, diff_view, diff_layout);
             }

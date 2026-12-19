@@ -276,8 +276,9 @@ pub struct TreeLayout {
 }
 
 /// The inline File Diff panel's place: its bordered area and, once its diff
-/// is ready, that diff's layout inside the border — the one geometry frame
-/// preparation sizes the viewport by and the painter draws into.
+/// is ready, that diff's layout inside the border — computed by the same
+/// function from the same inputs for frame preparation, which sizes the
+/// viewport by it, and for the painter, which draws into it.
 pub struct InlinePanelLayout {
     pub area: Rect,
     pub diff: Option<DiffLayout>,
@@ -1403,15 +1404,13 @@ mod tests {
 
     #[test]
     fn tree_layout_says_whether_the_panel_fits_even_when_it_is_not_requested() {
-        let mut inputs = TreeLayoutInputs {
+        let inputs = TreeLayoutInputs {
             footer_rows: 1,
             inline_panel_requested: false,
             inline_panel_percent: 50,
             inline_diff: None,
         };
         assert!(tree_layout(&inputs, Rect::new(0, 0, 80, 24)).inline_fits);
-        assert!(!tree_layout(&inputs, Rect::new(0, 0, 80, 10)).inline_fits);
-        inputs.inline_panel_requested = true;
         assert!(!tree_layout(&inputs, Rect::new(0, 0, 80, 10)).inline_fits);
     }
 

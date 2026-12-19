@@ -1074,6 +1074,45 @@ mod tests {
     use crate::app::{App, ViewMode};
     use std::path::PathBuf;
 
+    /// Frame preparation sizes File Diff's viewport by the Inline panel's
+    /// own diff layout, the one the painter draws into, so scrolling and
+    /// wrapping match what the panel shows.
+    #[test]
+    fn a_frame_sizes_the_diff_viewport_by_the_inline_panels_diff() {
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        std::fs::write(left.path().join("a.txt"), "one\ntwo\n").unwrap();
+        std::fs::write(right.path().join("a.txt"), "one\nTWO\n").unwrap();
+        let mut app = App::new(left.path().to_path_buf(), right.path().to_path_buf());
+        app.directory_tree_mut().set_flat_rows(vec![FlatRow {
+            relative_path: PathBuf::from("a.txt"),
+            name: "a.txt".to_string(),
+            left: Some(crate::test_support::file_info(false)),
+            right: Some(crate::test_support::file_info(false)),
+            ..Default::default()
+        }]);
+        app.apply_filter();
+        app.toggle_inline_file_diff();
+        app.sync_inline_file_diff();
+        app.finish_file_diff_load();
+
+        let area = ratatui::layout::Rect::new(0, 0, 100, 30);
+        prepare_frame(&mut app, area);
+
+        let layout = crate::layout::tree_layout(&tree(&app).layout_inputs, area);
+        let diff = layout
+            .inline
+            .and_then(|panel| panel.diff)
+            .expect("the panel shows its diff");
+        let (height, width) = diff.pane_text_size();
+        assert_eq!(app.diff().visible_height(), height);
+        assert_eq!(
+            app.diff().content_width(),
+            crate::diff_view::diff_text_width(width, 2, 2),
+            "the text width left beside the gutter of the panel's pane"
+        );
+    }
+
     fn file_info() -> crate::diff::FileInfo {
         crate::diff::FileInfo {
             is_dir: false,
