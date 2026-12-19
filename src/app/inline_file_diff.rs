@@ -7,8 +7,9 @@
 //! failed load. The panel never holds the session itself.
 //!
 //! It also keeps its own state: the enabled toggle, whether it wants
-//! keyboard focus, whether it fits the terminal, the failed open it reports
-//! against a row, and a selection the user declined to leave staged edits for.
+//! keyboard focus and the row a focus request is waiting on, whether it fits
+//! the terminal, the failed open it reports against a row, and a selection
+//! the user declined to leave staged edits for.
 
 use std::path::{Path, PathBuf};
 
@@ -109,6 +110,10 @@ pub(crate) struct InlineFileDiffPanel {
     /// (`App::inline_panel_focused`), so a panel that disappears under the
     /// keyboard hands it back without anything resetting this.
     focused: bool,
+    /// The selection a focus request was left waiting on because the panel
+    /// was not shown for it (`None` inside: no selection). Moving the
+    /// selection anywhere else forgets the request; `J`/`K` ask again.
+    waiting_on: Option<Option<PathBuf>>,
     /// Whether the last frame had room for the panel beside the tree, read
     /// from the layout while frame preparation sizes the viewports.
     fits: bool,
@@ -137,8 +142,31 @@ impl InlineFileDiffPanel {
         self.focused
     }
 
+    /// Ask for keyboard focus, or give it up. Either way a fresh start: a
+    /// request now is not yet waiting on any row.
     pub(crate) fn set_focus(&mut self, focused: bool) {
         self.focused = focused;
+        self.waiting_on = None;
+    }
+
+    /// Keep or forget a focus request the panel is not honoring, once per
+    /// event-loop pass (ADR-0009), whichever way the selection moved: the
+    /// keyboard, the Palette, or the mouse. A request waits on the row it
+    /// was left on, and is forgotten as soon as the selection leaves it, so
+    /// plain tree movement onto a file never hands focus to the panel.
+    /// Other Screens move the selection without the tree, and leave the
+    /// request for the return to it.
+    pub(crate) fn settle_focus(&mut self, on_tree: bool, selected: Option<SelectedRow<'_>>) {
+        if !self.focused || !on_tree {
+            return;
+        }
+        let row = selected.map(|row| row.path);
+        let shown = self.enabled && self.fits && selected.is_some_and(|row| !row.is_dir);
+        match &self.waiting_on {
+            Some(waiting) if waiting.as_deref() != row => self.set_focus(false),
+            _ if shown => self.waiting_on = None,
+            _ => self.waiting_on = Some(row.map(Path::to_path_buf)),
+        }
     }
 
     pub(crate) fn fits(&self) -> bool {
@@ -302,6 +330,52 @@ mod tests {
         let mut panel = InlineFileDiffPanel::default();
         panel.toggle_enabled();
         panel
+    }
+
+    fn focused_and_fitting() -> InlineFileDiffPanel {
+        let mut panel = enabled();
+        panel.set_fits(true);
+        panel.set_focus(true);
+        panel
+    }
+
+    #[test]
+    fn a_waiting_focus_request_is_forgotten_once_the_selection_moves_on() {
+        let mut panel = focused_and_fitting();
+        panel.settle_focus(true, dir("b"));
+        panel.settle_focus(true, dir("b"));
+        assert!(panel.wants_focus(), "still on the row it waits on");
+        panel.settle_focus(true, file("c"));
+        assert!(!panel.wants_focus(), "moved on without asking again");
+    }
+
+    #[test]
+    fn asking_again_on_a_new_row_starts_the_wait_over() {
+        let mut panel = focused_and_fitting();
+        panel.settle_focus(true, dir("b"));
+        panel.set_focus(true);
+        panel.settle_focus(true, file("c"));
+        assert!(panel.wants_focus());
+        panel.settle_focus(true, file("a"));
+        assert!(panel.wants_focus(), "honored, so not waiting on any row");
+    }
+
+    #[test]
+    fn a_request_waits_out_a_panel_that_does_not_fit() {
+        let mut panel = focused_and_fitting();
+        panel.set_fits(false);
+        panel.settle_focus(true, file("a"));
+        panel.set_fits(true);
+        panel.settle_focus(true, file("a"));
+        assert!(panel.wants_focus(), "room again on the same row");
+    }
+
+    #[test]
+    fn other_screens_leave_a_waiting_request_alone() {
+        let mut panel = focused_and_fitting();
+        panel.settle_focus(true, dir("b"));
+        panel.settle_focus(false, file("c"));
+        assert!(panel.wants_focus());
     }
 
     fn on_tree<'a>(selected: Option<SelectedRow<'a>>, opened: Option<&'a str>) -> Facts<'a> {
