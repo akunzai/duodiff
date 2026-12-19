@@ -252,79 +252,57 @@ fn push_diff_display_cells(
 /// windowed to `view.visible_height` from `view.skip`.
 pub(crate) fn pane_lines(view: &DiffView<'_>, pane_inner: usize) -> Pair<Vec<Line<'static>>> {
     let theme = view.theme;
-    let max_visible = view.visible_height;
-    let left_gutter = diff_gutter(view.left_line_count, pane_inner);
-    let right_gutter = diff_gutter(view.right_line_count, pane_inner);
+    let gutters = Pair::from_fn(|side| diff_gutter(view.sides.side(side).line_count, pane_inner));
     // The width `FileDiffState` took from `view::prepare_frame` — wrap and
     // h-scroll must not recompute a second one from `layout` (ADR-0002). The
     // active hunk arrives resolved at that same width.
     let content_width = view.content_width;
-
-    let mut left_physical: Vec<DiffDisplayCell> = Vec::new();
-    let mut right_physical: Vec<DiffDisplayCell> = Vec::new();
-
-    let active_hunk_rows = view.active_hunk.clone();
+    let mut physical: Pair<Vec<DiffDisplayCell>> = Pair::default();
 
     // Counted from the first row lent, whose first `view.skip` wrapped rows
     // are scrolled off; the cursor sits on the first one painted.
     let mut physical_row = 0usize;
     for (offset, diff_row) in view.rows.iter().enumerate() {
         let logical_row = view.first_row + offset;
-        let left_line = &diff_row.left;
-        let right_line = &diff_row.right;
         let next_hunk = view.hunks.partition_point(|range| range.end <= logical_row);
         let in_change_hunk = view
             .hunks
             .get(next_hunk)
             .is_some_and(|range| range.contains(&logical_row));
-        let in_active_hunk = active_hunk_rows
+        let in_active_hunk = view
+            .active_hunk
             .as_ref()
             .is_some_and(|range| range.contains(&logical_row));
-        let left_text = left_line.as_ref().map(|l| l.text.trim_end());
-        let right_text = right_line.as_ref().map(|r| r.text.trim_end());
-        let left_tag = left_line.as_ref().map(|l| l.tag);
-        let right_tag = right_line.as_ref().map(|r| r.tag);
-        let left_marker = diff_marker_for_side(diff_row, Side::Left);
-        let right_marker = diff_marker_for_side(diff_row, Side::Right);
+        let lines = Pair::new(&diff_row.left, &diff_row.right);
+        let texts = lines.map(|line| line.as_ref().map(|l| l.text.trim_end()));
+        let tags = lines.map(|line| line.as_ref().map(|l| l.tag));
+        let sources = Pair::new(diff_row.left_source, diff_row.right_source);
+        let replacement = is_replacement_pair(&diff_row.left, &diff_row.right);
 
-        let replacement = is_replacement_pair(left_line, right_line);
-        let left_mask = replacement
-            .then(|| {
-                left_text
-                    .zip(right_text)
-                    .map(|(left, right)| intraline_change_mask(left, right, Side::Left))
-            })
-            .flatten();
-        let right_mask = replacement
-            .then(|| {
-                left_text
-                    .zip(right_text)
-                    .map(|(left, right)| intraline_change_mask(right, left, Side::Right))
-            })
-            .flatten();
+        let chunks = Pair::from_fn(|side| {
+            // A replacement highlights what differs from the other side.
+            let mask = replacement
+                .then(|| {
+                    texts
+                        .side(side)
+                        .zip(*texts.side(side.other()))
+                        .map(|(text, other)| intraline_change_mask(text, other, side))
+                })
+                .flatten();
+            let mut chunk = Vec::new();
+            push_diff_display_cells(
+                &mut chunk,
+                *texts.side(side),
+                *tags.side(side),
+                mask,
+                view.wrap,
+                content_width,
+                view.h_scroll,
+            );
+            chunk
+        });
 
-        let mut left_chunk = Vec::new();
-        let mut right_chunk = Vec::new();
-        push_diff_display_cells(
-            &mut left_chunk,
-            left_text,
-            left_tag,
-            left_mask,
-            view.wrap,
-            content_width,
-            view.h_scroll,
-        );
-        push_diff_display_cells(
-            &mut right_chunk,
-            right_text,
-            right_tag,
-            right_mask,
-            view.wrap,
-            content_width,
-            view.h_scroll,
-        );
-
-        let max_lines = std::cmp::max(left_chunk.len(), right_chunk.len());
+        let max_lines = std::cmp::max(chunks.left.len(), chunks.right.len());
         for i in 0..max_lines {
             let highlight = diff_line_highlight(
                 in_change_hunk,
@@ -332,51 +310,39 @@ pub(crate) fn pane_lines(view: &DiffView<'_>, pane_inner: usize) -> Pair<Vec<Lin
                 physical_row + i == view.skip,
             );
             let continuation = i > 0;
-            let mut left_cell = left_chunk.get(i).cloned().unwrap_or(DiffDisplayCell {
-                gutter: String::new(),
-                text: String::new(),
-                tag: left_tag,
-                intraline_mask: None,
-                highlight,
-            });
-            left_cell.gutter =
-                format_diff_gutter(left_gutter, diff_row.left_source, left_marker, continuation);
-            left_cell.highlight = highlight;
-            left_physical.push(left_cell);
-
-            let mut right_cell = right_chunk.get(i).cloned().unwrap_or(DiffDisplayCell {
-                gutter: String::new(),
-                text: String::new(),
-                tag: right_tag,
-                intraline_mask: None,
-                highlight,
-            });
-            right_cell.gutter = format_diff_gutter(
-                right_gutter,
-                diff_row.right_source,
-                right_marker,
-                continuation,
-            );
-            right_cell.highlight = highlight;
-            right_physical.push(right_cell);
+            for side in Side::BOTH {
+                let mut cell = chunks
+                    .side(side)
+                    .get(i)
+                    .cloned()
+                    .unwrap_or(DiffDisplayCell {
+                        gutter: String::new(),
+                        text: String::new(),
+                        tag: *tags.side(side),
+                        intraline_mask: None,
+                        highlight,
+                    });
+                cell.gutter = format_diff_gutter(
+                    *gutters.side(side),
+                    *sources.side(side),
+                    diff_marker_for_side(diff_row, side),
+                    continuation,
+                );
+                cell.highlight = highlight;
+                physical.side_mut(side).push(cell);
+            }
         }
         physical_row += max_lines;
     }
 
-    let left = left_physical
-        .into_iter()
-        .skip(view.skip)
-        .take(max_visible)
-        .map(|cell| line_from_diff_cell(&cell, theme))
-        .collect();
-
-    let right = right_physical
-        .into_iter()
-        .skip(view.skip)
-        .take(max_visible)
-        .map(|cell| line_from_diff_cell(&cell, theme))
-        .collect();
-    Pair::new(left, right)
+    physical.map(|cells| {
+        cells
+            .into_iter()
+            .skip(view.skip)
+            .take(view.visible_height)
+            .map(|cell| line_from_diff_cell(&cell, theme))
+            .collect()
+    })
 }
 
 /// Paint the file-diff content region (identical notice, info bar, dual panes).
@@ -396,65 +362,48 @@ pub fn draw_diff_content(f: &mut Frame, view: &DiffView<'_>, layout: &DiffLayout
     }
 
     // Info bar: size + SHA-256 hash for each side, above the pane borders
-    let left_info = build_diff_info_spans(
-        view.info,
-        Side::Left,
-        view.left_hash,
-        view.left_line_ending,
-        theme,
-    );
-    let right_info = build_diff_info_spans(
-        view.info,
-        Side::Right,
-        view.right_hash,
-        view.right_line_ending,
-        theme,
-    );
-    f.render_widget(Paragraph::new(left_info), layout.info_left);
-    f.render_widget(Paragraph::new(right_info), layout.info_right);
+    let info_areas = Pair::new(layout.info_left, layout.info_right);
+    for side in Side::BOTH {
+        let file = view.sides.side(side);
+        let spans = build_diff_info_spans(view.info, side, file.hash, file.line_ending, theme);
+        f.render_widget(Paragraph::new(spans), *info_areas.side(side));
+    }
 
     let Some(info) = view.info else {
         return;
     };
     let (_, pane_inner) = layout.pane_text_size();
-    let Pair {
-        left: left_lines,
-        right: right_lines,
-    } = pane_lines(view, pane_inner);
-
-    // Build pane titles: " [1] /truncated/path/file.txt (3d ago) "
-    let left_title = build_diff_pane_title(
-        "[1] ",
-        &view.left_file,
-        info.left.as_ref().map(|f| &f.modified),
-        PaneMarks {
-            dirty: view.left_dirty,
-            read_only: view.left_read_only,
-        },
-        false,
-        layout.left.width as usize,
-        theme,
-    );
-    let right_title = build_diff_pane_title(
-        "[2] ",
-        &view.right_file,
-        info.right.as_ref().map(|f| &f.modified),
-        PaneMarks {
-            dirty: view.right_dirty,
-            read_only: view.right_read_only,
-        },
-        true,
-        layout.right.width as usize,
-        theme,
-    );
-
-    let left_p =
-        Paragraph::new(left_lines).block(Block::default().title(left_title).borders(Borders::ALL));
-    let right_p = Paragraph::new(right_lines)
-        .block(Block::default().title(right_title).borders(Borders::ALL));
-
-    f.render_widget(left_p, layout.left);
-    f.render_widget(right_p, layout.right);
+    let mut lines = pane_lines(view, pane_inner);
+    let panes = Pair::new(layout.left, layout.right);
+    for side in Side::BOTH {
+        let file = view.sides.side(side);
+        let modified = match side {
+            Side::Left => info.left.as_ref(),
+            Side::Right => info.right.as_ref(),
+        }
+        .map(|f| &f.modified);
+        let pane = *panes.side(side);
+        // " [1] /truncated/path/file.txt (3d ago) "; the right pane's title
+        // leaves room for full-screen File Diff's close button.
+        let title = build_diff_pane_title(
+            match side {
+                Side::Left => "[1] ",
+                Side::Right => "[2] ",
+            },
+            &file.file,
+            modified,
+            PaneMarks {
+                dirty: file.dirty,
+                read_only: file.read_only,
+            },
+            side == Side::Right,
+            pane.width as usize,
+            theme,
+        );
+        let paragraph = Paragraph::new(std::mem::take(lines.side_mut(side)))
+            .block(Block::default().title(title).borders(Borders::ALL));
+        f.render_widget(paragraph, pane);
+    }
 }
 
 /// Build info spans (size + line ending style + SHA-256 hash) for the diff view info bar.
@@ -752,20 +701,26 @@ mod tests {
                 h_scroll,
                 visible_height,
                 content_width,
-                left_line_count: crate::diff_view::diff_side_line_count(&self.rows, Side::Left),
-                right_line_count: crate::diff_view::diff_side_line_count(&self.rows, Side::Right),
-                left_file: self.left_root.join(&self.flat.relative_path),
-                right_file: self.right_root.join(&self.flat.relative_path),
                 info: Some((&self.flat).into()),
-                left_hash: self.left_hash.as_deref(),
-                right_hash: self.right_hash.as_deref(),
-                left_line_ending: None,
-                right_line_ending: None,
                 theme: self.theme,
-                left_dirty: false,
-                right_dirty: false,
-                left_read_only: false,
-                right_read_only: false,
+                sides: crate::side::Pair::new(
+                    crate::view::DiffSideView {
+                        line_count: crate::diff_view::diff_side_line_count(&self.rows, Side::Left),
+                        file: self.left_root.join(&self.flat.relative_path),
+                        hash: self.left_hash.as_deref(),
+                        line_ending: None,
+                        dirty: false,
+                        read_only: false,
+                    },
+                    crate::view::DiffSideView {
+                        line_count: crate::diff_view::diff_side_line_count(&self.rows, Side::Right),
+                        file: self.right_root.join(&self.flat.relative_path),
+                        hash: self.right_hash.as_deref(),
+                        line_ending: None,
+                        dirty: false,
+                        read_only: false,
+                    },
+                ),
             }
         }
     }
@@ -823,20 +778,26 @@ mod tests {
             h_scroll: 0,
             visible_height: 20,
             content_width: 50,
-            left_line_count: 1,
-            right_line_count: 1,
-            left_file: left_root.join(&flat.relative_path),
-            right_file: right_root.join(&flat.relative_path),
             info: Some((&flat).into()),
-            left_hash: Some("aabbccdd11223344"),
-            right_hash: Some("aabbccdd11223344"),
-            left_line_ending: Some("LF"),
-            right_line_ending: Some("LF"),
             theme: Theme::DARK,
-            left_dirty: false,
-            right_dirty: false,
-            left_read_only: false,
-            right_read_only: false,
+            sides: crate::side::Pair::new(
+                crate::view::DiffSideView {
+                    line_count: 1,
+                    file: left_root.join(&flat.relative_path),
+                    hash: Some("aabbccdd11223344"),
+                    line_ending: Some("LF"),
+                    dirty: false,
+                    read_only: false,
+                },
+                crate::view::DiffSideView {
+                    line_count: 1,
+                    file: right_root.join(&flat.relative_path),
+                    hash: Some("aabbccdd11223344"),
+                    line_ending: Some("LF"),
+                    dirty: false,
+                    read_only: false,
+                },
+            ),
         };
         // Fixed geometry for a 120×28 content shell (notice + info + panes).
         let layout = DiffLayout {
@@ -1406,20 +1367,26 @@ mod tests {
             h_scroll: 0,
             visible_height: 15,
             content_width: 35,
-            left_line_count: 1,
-            right_line_count: 1,
-            left_file: left_root.join(&flat.relative_path),
-            right_file: right_root.join(&flat.relative_path),
             info: Some((&flat).into()),
-            left_hash: None,
-            right_hash: None,
-            left_line_ending: None,
-            right_line_ending: None,
             theme: Theme::DARK,
-            left_dirty: false,
-            right_dirty: false,
-            left_read_only: false,
-            right_read_only: false,
+            sides: crate::side::Pair::new(
+                crate::view::DiffSideView {
+                    line_count: 1,
+                    file: left_root.join(&flat.relative_path),
+                    hash: None,
+                    line_ending: None,
+                    dirty: false,
+                    read_only: false,
+                },
+                crate::view::DiffSideView {
+                    line_count: 1,
+                    file: right_root.join(&flat.relative_path),
+                    hash: None,
+                    line_ending: None,
+                    dirty: false,
+                    read_only: false,
+                },
+            ),
         };
         let layout = DiffLayout {
             top_bar: Rect::new(0, 0, 80, 1),
