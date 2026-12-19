@@ -1,6 +1,6 @@
 //! The Gestures: navigation keys the keyboard adapter answers itself, before
 //! any binding is consulted. They are fixed — `[keys]` cannot move them — and
-//! [`super::reserved_on`] refuses to bind a Command to one, so the table below
+//! [`super::overrides::reserved_on`] refuses to bind a Command to one, so the table below
 //! is the single list both dispatch and that check read.
 //!
 //! Only unconditional gestures live here. Keys the adapter takes in some

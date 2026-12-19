@@ -1,11 +1,8 @@
 //! The runtime key bindings: `App`'s single source of truth for which
 //! [`Command`] a chord runs and what its display hint says (ADR-0003).
 //!
-//! [`Keymap::default`] reproduces the fixed tables this module replaces,
-//! chord-for-chord and screen-for-screen, so behavior and every rendered
-//! hint stay exactly as they were. A later slice adds a `[keys]` config
-//! section that builds a non-default `Keymap` for [`crate::app::App::set_keymap`]
-//! (Issue #339); this slice only makes the tables an owned, swappable value.
+//! [`Keymap::default`] is the built-in bindings; the config's `[keys]`
+//! section remaps them through [`Keymap::with_overrides`] (Issue #339).
 
 use crate::app::ViewMode;
 use crate::commands::Command;
