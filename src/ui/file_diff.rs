@@ -5,6 +5,9 @@
 //! borrowed `DiffView` (ADR-0001).
 
 use super::*;
+use crate::diff_view::gutter::{diff_gutter, DiffGutter};
+use crate::diff_view::{DiffLine, DiffRow};
+use similar::{ChangeTag, TextDiff};
 
 /// Format a `SystemTime` as a relative time string (e.g. "3d ago", "1y ago").
 fn format_relative_time(t: &SystemTime) -> String {
@@ -278,8 +281,8 @@ pub fn draw_diff_content(f: &mut Frame, view: &DiffView<'_>, layout: &DiffLayout
 
     let max_visible = view.visible_height;
     let (_, pane_inner) = layout.pane_text_size();
-    let left_gutter = crate::diff_view::paint::diff_gutter(view.left_line_count, pane_inner);
-    let right_gutter = crate::diff_view::paint::diff_gutter(view.right_line_count, pane_inner);
+    let left_gutter = diff_gutter(view.left_line_count, pane_inner);
+    let right_gutter = diff_gutter(view.right_line_count, pane_inner);
     // The width `FileDiffState` took from `view::prepare_frame` — wrap and
     // h-scroll must not recompute a second one from `layout` (ADR-0002). The
     // active hunk arrives resolved at that same width.
@@ -313,22 +316,22 @@ pub fn draw_diff_content(f: &mut Frame, view: &DiffView<'_>, layout: &DiffLayout
         let right_text = right_line.as_ref().map(|r| r.text.trim_end());
         let left_tag = left_line.as_ref().map(|l| l.tag);
         let right_tag = right_line.as_ref().map(|r| r.tag);
-        let left_marker = crate::diff_view::paint::diff_marker_for_side(diff_row, Side::Left);
-        let right_marker = crate::diff_view::paint::diff_marker_for_side(diff_row, Side::Right);
+        let left_marker = diff_marker_for_side(diff_row, Side::Left);
+        let right_marker = diff_marker_for_side(diff_row, Side::Right);
 
-        let replacement = crate::diff_view::paint::is_replacement_pair(left_line, right_line);
+        let replacement = is_replacement_pair(left_line, right_line);
         let left_mask = replacement
             .then(|| {
-                left_text.zip(right_text).map(|(left, right)| {
-                    crate::diff_view::paint::intraline_change_mask(left, right, Side::Left)
-                })
+                left_text
+                    .zip(right_text)
+                    .map(|(left, right)| intraline_change_mask(left, right, Side::Left))
             })
             .flatten();
         let right_mask = replacement
             .then(|| {
-                left_text.zip(right_text).map(|(left, right)| {
-                    crate::diff_view::paint::intraline_change_mask(right, left, Side::Right)
-                })
+                left_text
+                    .zip(right_text)
+                    .map(|(left, right)| intraline_change_mask(right, left, Side::Right))
             })
             .flatten();
 
@@ -368,12 +371,8 @@ pub fn draw_diff_content(f: &mut Frame, view: &DiffView<'_>, layout: &DiffLayout
                 intraline_mask: None,
                 highlight,
             });
-            left_cell.gutter = crate::diff_view::paint::format_diff_gutter(
-                left_gutter,
-                diff_row.left_source,
-                left_marker,
-                continuation,
-            );
+            left_cell.gutter =
+                format_diff_gutter(left_gutter, diff_row.left_source, left_marker, continuation);
             left_cell.highlight = highlight;
             left_physical.push(left_cell);
 
@@ -384,7 +383,7 @@ pub fn draw_diff_content(f: &mut Frame, view: &DiffView<'_>, layout: &DiffLayout
                 intraline_mask: None,
                 highlight,
             });
-            right_cell.gutter = crate::diff_view::paint::format_diff_gutter(
+            right_cell.gutter = format_diff_gutter(
                 right_gutter,
                 diff_row.right_source,
                 right_marker,
@@ -568,10 +567,101 @@ fn build_diff_pane_title<'a>(
     Line::from(spans)
 }
 
+/// Change marker drawn in the gutter. Independent of colour (Issue #241).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiffMarker {
+    Blank,
+    Delete,
+    Insert,
+    Gap,
+}
+
+impl DiffMarker {
+    fn as_char(self) -> char {
+        match self {
+            Self::Blank => ' ',
+            Self::Delete => '-',
+            Self::Insert => '+',
+            Self::Gap => '…',
+        }
+    }
+}
+
+fn diff_marker_for_side(row: &DiffRow, side: Side) -> DiffMarker {
+    if row.omitted {
+        return DiffMarker::Gap;
+    }
+    let line = match side {
+        Side::Left => &row.left,
+        Side::Right => &row.right,
+    };
+    match line.as_ref().map(|l| l.tag) {
+        Some(ChangeTag::Delete) => DiffMarker::Delete,
+        Some(ChangeTag::Insert) => DiffMarker::Insert,
+        _ => DiffMarker::Blank,
+    }
+}
+
+/// Render the gutter prefix for one physical row. `source_line` is 0-based.
+fn format_diff_gutter(
+    gutter: DiffGutter,
+    source_line: Option<usize>,
+    marker: DiffMarker,
+    continuation: bool,
+) -> String {
+    if !gutter.show_numbers {
+        if continuation {
+            return "  ".to_string();
+        }
+        return format!("{} ", marker.as_char());
+    }
+    let number = match (continuation, source_line) {
+        (true, _) | (_, None) => " ".repeat(gutter.number_width),
+        (_, Some(idx)) => format!("{:>width$}", idx + 1, width = gutter.number_width),
+    };
+    let mark = if continuation { ' ' } else { marker.as_char() };
+    format!("{number} {mark} │ ")
+}
+
+/// True when a row is a side-by-side replacement (delete on left, insert on right).
+fn is_replacement_pair(left_line: &Option<DiffLine>, right_line: &Option<DiffLine>) -> bool {
+    matches!(
+        (
+            left_line.as_ref().map(|l| l.tag),
+            right_line.as_ref().map(|r| r.tag)
+        ),
+        (Some(ChangeTag::Delete), Some(ChangeTag::Insert))
+    )
+}
+
+/// Per-character mask for intraline highlighting on a replacement line.
+/// `true` marks characters that differ from the paired side.
+fn intraline_change_mask(text: &str, other: &str, side: Side) -> Vec<bool> {
+    let diff = TextDiff::from_chars(text, other);
+    let mut mask = Vec::new();
+    for change in diff.iter_all_changes() {
+        match (side, change.tag()) {
+            (Side::Left, ChangeTag::Insert) | (Side::Right, ChangeTag::Delete) => continue,
+            (Side::Left, ChangeTag::Delete) | (Side::Right, ChangeTag::Insert) => {
+                mask.extend(std::iter::repeat_n(true, change.value().chars().count()));
+            }
+            (_, ChangeTag::Equal) => {
+                mask.extend(std::iter::repeat_n(false, change.value().chars().count()));
+            }
+        }
+    }
+
+    let char_count = text.chars().count();
+    mask.truncate(char_count);
+    mask.resize(char_count, false);
+    mask
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app::FlatRow;
+    use crate::diff_view::tests::{line, pair};
     use crate::ui::tests::{buffer_row_string, find_cell_sequence, find_row_containing};
     use ratatui::backend::TestBackend;
     use std::path::PathBuf;
@@ -2024,5 +2114,163 @@ mod tests {
             "Light theme must not fall back to the dark-theme active-hunk background: {}",
             buffer_string
         );
+    }
+
+    #[test]
+    fn test_is_replacement_pair() {
+        let delete = Some(DiffLine {
+            tag: ChangeTag::Delete,
+            text: "old".to_string(),
+        });
+        let insert = Some(DiffLine {
+            tag: ChangeTag::Insert,
+            text: "new".to_string(),
+        });
+        let equal = Some(DiffLine {
+            tag: ChangeTag::Equal,
+            text: "same".to_string(),
+        });
+
+        assert!(is_replacement_pair(&delete, &insert));
+        assert!(!is_replacement_pair(&delete, &None));
+        assert!(!is_replacement_pair(&equal, &insert));
+    }
+
+    #[test]
+    fn test_intraline_change_mask_highlights_only_changed_chars() {
+        let left = "let foo = 1;";
+        let right = "let bar = 1;";
+        let left_mask = intraline_change_mask(left, right, Side::Left);
+        let right_mask = intraline_change_mask(right, left, Side::Right);
+
+        assert_eq!(left_mask.len(), left.chars().count());
+        assert_eq!(right_mask.len(), right.chars().count());
+
+        let left_chars: Vec<char> = left.chars().collect();
+        let highlighted_left: String = left_chars
+            .iter()
+            .zip(left_mask.iter())
+            .filter_map(|(ch, hi)| if *hi { Some(*ch) } else { None })
+            .collect();
+        assert_eq!(highlighted_left, "foo");
+
+        let right_chars: Vec<char> = right.chars().collect();
+        let highlighted_right: String = right_chars
+            .iter()
+            .zip(right_mask.iter())
+            .filter_map(|(ch, hi)| if *hi { Some(*ch) } else { None })
+            .collect();
+        assert_eq!(highlighted_right, "bar");
+    }
+
+    #[test]
+    fn test_format_diff_gutter_markers_and_blank_empty_side() {
+        let g = diff_gutter(42, 40);
+        assert_eq!(
+            format_diff_gutter(g, Some(41), DiffMarker::Delete, false),
+            "42 - │ "
+        );
+        assert_eq!(
+            format_diff_gutter(g, Some(42), DiffMarker::Blank, false),
+            "43   │ "
+        );
+        assert_eq!(
+            format_diff_gutter(g, None, DiffMarker::Insert, false),
+            "   + │ "
+        );
+    }
+
+    #[test]
+    fn test_format_diff_gutter_gap_and_wrapped_continuation() {
+        let g = diff_gutter(42, 40);
+        assert_eq!(
+            format_diff_gutter(g, None, DiffMarker::Gap, false),
+            "   … │ "
+        );
+        assert_eq!(
+            format_diff_gutter(g, Some(41), DiffMarker::Delete, true),
+            "     │ "
+        );
+    }
+
+    #[test]
+    fn test_format_diff_gutter_narrow_keeps_marker() {
+        let g = diff_gutter(1000, 16);
+        assert!(!g.show_numbers);
+        assert_eq!(
+            format_diff_gutter(g, Some(0), DiffMarker::Delete, false),
+            "- "
+        );
+        assert_eq!(
+            format_diff_gutter(g, Some(0), DiffMarker::Delete, true),
+            "  "
+        );
+        assert_eq!(format_diff_gutter(g, None, DiffMarker::Gap, false), "… ");
+    }
+
+    #[test]
+    fn test_diff_marker_for_side_matches_gutter_semantics() {
+        let equal = pair(
+            Some(line(ChangeTag::Equal, "ctx")),
+            Some(line(ChangeTag::Equal, "ctx")),
+        );
+        assert_eq!(diff_marker_for_side(&equal, Side::Left), DiffMarker::Blank);
+        assert_eq!(diff_marker_for_side(&equal, Side::Right), DiffMarker::Blank);
+
+        let replace = pair(
+            Some(line(ChangeTag::Delete, "old")),
+            Some(line(ChangeTag::Insert, "new")),
+        );
+        assert_eq!(
+            diff_marker_for_side(&replace, Side::Left),
+            DiffMarker::Delete
+        );
+        assert_eq!(
+            diff_marker_for_side(&replace, Side::Right),
+            DiffMarker::Insert
+        );
+
+        let delete = pair(Some(line(ChangeTag::Delete, "gone")), None);
+        assert_eq!(
+            diff_marker_for_side(&delete, Side::Left),
+            DiffMarker::Delete
+        );
+        assert_eq!(
+            diff_marker_for_side(&delete, Side::Right),
+            DiffMarker::Blank
+        );
+
+        let insert = pair(None, Some(line(ChangeTag::Insert, "added")));
+        assert_eq!(diff_marker_for_side(&insert, Side::Left), DiffMarker::Blank);
+        assert_eq!(
+            diff_marker_for_side(&insert, Side::Right),
+            DiffMarker::Insert
+        );
+
+        assert_eq!(
+            diff_marker_for_side(&DiffRow::omitted_gap(), Side::Left),
+            DiffMarker::Gap
+        );
+        assert_eq!(
+            diff_marker_for_side(&DiffRow::omitted_gap(), Side::Right),
+            DiffMarker::Gap
+        );
+    }
+
+    #[test]
+    fn test_diff_gutter_width_is_independent_per_side() {
+        let left = diff_gutter(9, 40);
+        let right = diff_gutter(1000, 40);
+        assert_eq!(left.number_width, 1);
+        assert_eq!(right.number_width, 4);
+        assert_eq!(
+            format_diff_gutter(left, Some(8), DiffMarker::Blank, false),
+            "9   │ "
+        );
+        assert_eq!(
+            format_diff_gutter(right, Some(999), DiffMarker::Blank, false),
+            "1000   │ "
+        );
+        assert_eq!(crate::diff_view::diff_text_width(40, 9, 1000), 31);
     }
 }
