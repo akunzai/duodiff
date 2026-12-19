@@ -177,7 +177,6 @@ fn continue_after(app: &mut App, after: app::AfterStaged) -> Outcome {
         }
         app::AfterStaged::SwapPaths => {
             app.swap_paths();
-            app.request_rescan();
             return Outcome::Message {
                 text: "Swapped left ↔ right".to_string(),
             };

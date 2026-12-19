@@ -308,7 +308,6 @@ impl Commands {
             }
             Command::SwapPaths => {
                 app.swap_paths();
-                app.request_rescan();
                 outcome = Outcome::Message {
                     text: "Swapped left ↔ right".into(),
                 };

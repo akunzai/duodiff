@@ -684,13 +684,15 @@ impl App {
         &self.roots.right.path
     }
 
-    /// Swap the left and right roots, each with its own ignore rules. The
-    /// Directory Tree's selection is left as it is: a row's relative path
-    /// does not depend on which root is left or right, so the rescan this
-    /// always precedes lands back on the same row.
+    /// Swap the left and right roots, each with its own ignore rules, and
+    /// ask for the rescan that re-aligns the tree under them. The Directory
+    /// Tree's selection is left as it is: a row's relative path does not
+    /// depend on which root is left or right, so the rescan lands back on
+    /// the same row.
     pub fn swap_paths(&mut self) {
         self.roots.swap();
         self.file_diff.reset_for_swap();
+        self.request_rescan();
     }
 
     /// Clear the status message if it has been visible longer than `duration`.
@@ -1877,10 +1879,15 @@ mod tests {
         assert_eq!(app.left_path(), PathBuf::from("/left"));
         assert_eq!(app.right_path(), PathBuf::from("/right"));
 
+        app.scan_mut().take_next();
         app.swap_paths();
 
         assert_eq!(app.left_path(), PathBuf::from("/right"));
         assert_eq!(app.right_path(), PathBuf::from("/left"));
+        assert!(
+            app.scan_mut().take_next().is_some(),
+            "a swap asks for the rescan that re-aligns the tree"
+        );
     }
 
     /// Swapping leaves the Directory Tree's selection and scroll alone — only
