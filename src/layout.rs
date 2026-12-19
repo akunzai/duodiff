@@ -250,6 +250,9 @@ pub struct TreeLayoutInputs {
     pub inline_panel_requested: bool,
     /// The panel's share of the body height, 20-80 (`AppSettings::inline_diff_height_percent`).
     pub inline_panel_percent: u8,
+    /// What the panel's File Diff is laid out by, once it is ready to paint
+    /// one; `None` while it loads or reports why it cannot.
+    pub inline_diff: Option<DiffLayoutInputs>,
 }
 
 /// The fewest rows either the tree or the inline panel is shown with; below
@@ -263,9 +266,21 @@ pub struct TreeLayout {
     pub indicator: Rect,
     pub right: Rect,
     pub footer: Rect,
-    /// The inline File Diff panel's area, when both it has something to show
-    /// and the terminal is tall enough for it alongside the tree.
-    pub inline: Option<Rect>,
+    /// The inline File Diff panel, when both it has something to show and
+    /// the terminal is tall enough for it alongside the tree.
+    pub inline: Option<InlinePanelLayout>,
+    /// Whether the terminal has room for the panel beside the tree, asked
+    /// even while it shows nothing, so focus does not hinge on a load in
+    /// flight.
+    pub inline_fits: bool,
+}
+
+/// The inline File Diff panel's place: its bordered area and, once its diff
+/// is ready, that diff's layout inside the border — the one geometry frame
+/// preparation sizes the viewport by and the painter draws into.
+pub struct InlinePanelLayout {
+    pub area: Rect,
+    pub diff: Option<DiffLayout>,
 }
 
 pub fn tree_layout(inputs: &TreeLayoutInputs, area: Rect) -> TreeLayout {
@@ -278,7 +293,17 @@ pub fn tree_layout(inputs: &TreeLayoutInputs, area: Rect) -> TreeLayout {
             Constraint::Length(footer_height),
         ])
         .split(area);
-    let (tree_area, inline) = split_inline_panel(inputs, chunks[1]);
+    let split = split_inline_panel(inputs.inline_panel_percent, chunks[1]);
+    let inline_fits = split.is_some();
+    let (tree_area, inline) = match split.filter(|_| inputs.inline_panel_requested) {
+        Some((tree_area, area)) => {
+            let diff = inputs
+                .inline_diff
+                .map(|diff| diff_layout(&diff, inner(area)));
+            (tree_area, Some(InlinePanelLayout { area, diff }))
+        }
+        None => (chunks[1], None),
+    };
     let body = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
@@ -294,21 +319,18 @@ pub fn tree_layout(inputs: &TreeLayoutInputs, area: Rect) -> TreeLayout {
         right: body[2],
         footer: chunks[2],
         inline,
+        inline_fits,
     }
 }
 
 /// Split the Directory Tree's body into the tree's share and the inline
-/// panel's, or leave it all to the tree when the panel was not asked for or
-/// the two cannot both keep [`MIN_PANEL_ROWS`].
-fn split_inline_panel(inputs: &TreeLayoutInputs, available: Rect) -> (Rect, Option<Rect>) {
-    if !inputs.inline_panel_requested {
-        return (available, None);
-    }
-    let percent = u32::from(inputs.inline_panel_percent.clamp(20, 80));
+/// panel's, or `None` when the two cannot both keep [`MIN_PANEL_ROWS`].
+fn split_inline_panel(percent: u8, available: Rect) -> Option<(Rect, Rect)> {
+    let percent = u32::from(percent.clamp(20, 80));
     let inline_height = ((u32::from(available.height) * percent) / 100) as u16;
     let tree_height = available.height.saturating_sub(inline_height);
     if inline_height < MIN_PANEL_ROWS || tree_height < MIN_PANEL_ROWS {
-        return (available, None);
+        return None;
     }
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -317,7 +339,7 @@ fn split_inline_panel(inputs: &TreeLayoutInputs, available: Rect) -> (Rect, Opti
             Constraint::Length(inline_height),
         ])
         .split(available);
-    (chunks[0], Some(chunks[1]))
+    Some((chunks[0], chunks[1]))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -810,7 +832,7 @@ pub fn hit_test(screen: &ScreenView<'_>, area: Rect, column: u16, row: u16) -> O
     match &screen.base {
         BaseScreenView::DirectoryTree(view) => {
             let layout = tree_layout(&view.layout_inputs, area);
-            if layout.inline.is_some_and(|panel| panel.contains(at)) {
+            if layout.inline.is_some_and(|panel| panel.area.contains(at)) {
                 return Some(HitTarget::InlinePanel);
             }
             // Rows span the full width: both panes and the indicator between
@@ -1295,9 +1317,10 @@ mod tests {
             footer_rows: 1,
             inline_panel_requested: true,
             inline_panel_percent: 50,
+            inline_diff: None,
         };
         let layout = tree_layout(&inputs, Rect::new(0, 0, 80, 24));
-        let inline = layout.inline.expect("tall enough for both");
+        let inline = layout.inline.expect("tall enough for both").area;
         assert!(layout.left.height >= MIN_PANEL_ROWS);
         assert!(inline.height >= MIN_PANEL_ROWS);
         // The tree body and the panel share the body height exactly, below
@@ -1315,6 +1338,7 @@ mod tests {
             footer_rows: 1,
             inline_panel_requested: true,
             inline_panel_percent: 50,
+            inline_diff: None,
         };
         // A body of 8 rows splits into 4/4, under MIN_PANEL_ROWS either side.
         let layout = tree_layout(&inputs, Rect::new(0, 0, 80, 10));
@@ -1328,10 +1352,67 @@ mod tests {
             footer_rows: 1,
             inline_panel_requested: false,
             inline_panel_percent: 50,
+            inline_diff: None,
         };
         let layout = tree_layout(&inputs, Rect::new(0, 0, 80, 24));
         assert!(layout.inline.is_none());
         assert_eq!(layout.left.height, 24 - 1 - inputs.footer_rows);
+    }
+
+    #[test]
+    fn tree_layout_places_the_inline_diff_inside_the_panel_border() {
+        let inputs = TreeLayoutInputs {
+            footer_rows: 1,
+            inline_panel_requested: true,
+            inline_panel_percent: 50,
+            inline_diff: Some(DiffLayoutInputs {
+                has_changes: true,
+                has_pair: true,
+                footer_rows: 0,
+            }),
+        };
+        let layout = tree_layout(&inputs, Rect::new(0, 0, 80, 30));
+        let panel = layout.inline.expect("tall enough for both");
+        let diff = panel.diff.expect("the panel's diff is ready");
+        let border = inner(panel.area);
+        for rect in [diff.notice, diff.info_left, diff.left, diff.right] {
+            assert!(
+                border.contains(rect.as_position()),
+                "{rect:?} in {border:?}"
+            );
+            assert!(rect.bottom() <= border.bottom() && rect.right() <= border.right());
+        }
+        assert_eq!(diff.footer.height, 0, "the panel has no footer of its own");
+    }
+
+    #[test]
+    fn tree_layout_has_no_inline_diff_until_it_is_ready() {
+        let inputs = TreeLayoutInputs {
+            footer_rows: 1,
+            inline_panel_requested: true,
+            inline_panel_percent: 50,
+            inline_diff: None,
+        };
+        let layout = tree_layout(&inputs, Rect::new(0, 0, 80, 24));
+        assert!(layout
+            .inline
+            .expect("a loading panel still has its place")
+            .diff
+            .is_none());
+    }
+
+    #[test]
+    fn tree_layout_says_whether_the_panel_fits_even_when_it_is_not_requested() {
+        let mut inputs = TreeLayoutInputs {
+            footer_rows: 1,
+            inline_panel_requested: false,
+            inline_panel_percent: 50,
+            inline_diff: None,
+        };
+        assert!(tree_layout(&inputs, Rect::new(0, 0, 80, 24)).inline_fits);
+        assert!(!tree_layout(&inputs, Rect::new(0, 0, 80, 10)).inline_fits);
+        inputs.inline_panel_requested = true;
+        assert!(!tree_layout(&inputs, Rect::new(0, 0, 80, 10)).inline_fits);
     }
 
     #[test]
@@ -1340,9 +1421,13 @@ mod tests {
             footer_rows: 1,
             inline_panel_requested: true,
             inline_panel_percent: 255,
+            inline_diff: None,
         };
         let layout = tree_layout(&inputs, Rect::new(0, 0, 80, 24));
-        let inline = layout.inline.expect("clamped to the maximum, not refused");
+        let inline = layout
+            .inline
+            .expect("clamped to the maximum, not refused")
+            .area;
         let body = 24 - 1 - inputs.footer_rows;
         assert_eq!(inline.height, body * 80 / 100);
     }
