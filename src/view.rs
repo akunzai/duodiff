@@ -513,22 +513,23 @@ pub struct DiffView<'a> {
     pub h_scroll: usize,
     pub visible_height: usize,
     pub content_width: usize,
-    pub left_line_count: usize,
-    pub right_line_count: usize,
-    /// The files each pane shows, for its title.
-    pub left_file: PathBuf,
-    pub right_file: PathBuf,
+    /// What File Diff shows about each side's file.
+    pub sides: crate::side::Pair<DiffSideView<'a>>,
     pub info: Option<FilePairInfoView>,
-    pub left_hash: Option<&'a str>,
-    pub right_hash: Option<&'a str>,
-    pub left_line_ending: Option<&'a str>,
-    pub right_line_ending: Option<&'a str>,
     pub theme: Theme,
-    pub left_dirty: bool,
-    pub right_dirty: bool,
+}
+
+/// One side of File Diff, for its pane, title, and info bar.
+#[derive(Clone, Debug, Default)]
+pub struct DiffSideView<'a> {
+    pub line_count: usize,
+    /// The file the pane shows, for its title.
+    pub file: PathBuf,
+    pub hash: Option<&'a str>,
+    pub line_ending: Option<&'a str>,
+    pub dirty: bool,
     /// A file-pair side staging, saving, and copying cannot write.
-    pub left_read_only: bool,
-    pub right_read_only: bool,
+    pub read_only: bool,
 }
 
 pub fn assemble(app: &App) -> ScreenView<'_> {
@@ -1039,7 +1040,7 @@ pub(crate) fn diff(app: &App) -> DiffView<'_> {
     let diff = app.diff();
     let (window, skip) = diff.window();
     let pair = app.compared_pair();
-    let files = pair.map(|pair| pair.titles()).unwrap_or_default();
+    let mut files = pair.map(|pair| pair.titles()).unwrap_or_default();
     DiffView {
         rows: &diff.rows()[window.clone()],
         loading: app.diff_loading().in_progress(),
@@ -1051,20 +1052,16 @@ pub(crate) fn diff(app: &App) -> DiffView<'_> {
         h_scroll: diff.h_scroll(),
         visible_height: diff.visible_height(),
         content_width: diff.content_width(),
-        left_line_count: diff.line_count(Side::Left),
-        right_line_count: diff.line_count(Side::Right),
-        left_file: files.left,
-        right_file: files.right,
         info: pair_info(app),
-        left_hash: diff.hash(Side::Left),
-        right_hash: diff.hash(Side::Right),
-        left_line_ending: diff.line_ending(Side::Left),
-        right_line_ending: diff.line_ending(Side::Right),
         theme: app.settings().theme(),
-        left_dirty: diff.dirty(Side::Left),
-        right_dirty: diff.dirty(Side::Right),
-        left_read_only: pair.is_some_and(|pair| !pair.is_writable(Side::Left)),
-        right_read_only: pair.is_some_and(|pair| !pair.is_writable(Side::Right)),
+        sides: crate::side::Pair::from_fn(|side| DiffSideView {
+            line_count: diff.line_count(side),
+            file: std::mem::take(files.side_mut(side)),
+            hash: diff.hash(side),
+            line_ending: diff.line_ending(side),
+            dirty: diff.dirty(side),
+            read_only: pair.is_some_and(|pair| !pair.is_writable(side)),
+        }),
     }
 }
 
