@@ -2864,6 +2864,23 @@ mod tests {
         assert!(!harness.app.inline_panel_focused());
     }
 
+    /// `J` off a row with staged edits asks first; Cancel returns to that
+    /// row with the panel still focused.
+    #[test]
+    fn cancelling_a_staged_question_from_j_keeps_the_panel_focused() {
+        let (mut harness, _left, _right) = staged_inline_harness();
+        harness.run(Command::ToggleFullDiff);
+        assert!(harness.app.inline_panel_focused());
+        harness.run(Command::OtherPaneDown);
+        loop_sync(&mut harness);
+        assert!(harness.app.confirm_modal().is_some(), "asked first");
+
+        harness.answer(app::ConfirmAction::Cancel);
+        loop_sync(&mut harness);
+        assert_eq!(harness.app.selected_relative_path(), Some("a.txt".into()));
+        assert!(harness.app.inline_panel_focused());
+    }
+
     /// The panel and full-screen File Diff share one session: staged edits
     /// survive the round trip, with no prompt on the way back.
     #[test]

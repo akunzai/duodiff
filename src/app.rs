@@ -912,16 +912,20 @@ impl App {
     /// nothing changes and the answer says to ask first.
     pub(crate) fn sync_inline_file_diff(&mut self) -> inline_file_diff::Follow {
         use inline_file_diff::Follow;
-        let selected =
-            self.directory_tree
-                .selected_row()
-                .map(|row| inline_file_diff::SelectedRow {
-                    path: &row.relative_path,
-                    is_dir: row.is_dir(),
-                });
-        let on_tree = self.view_mode() == ViewMode::DirectoryTree;
-        self.inline_panel.settle_focus(on_tree, selected);
         let follow = self.inline_panel.follow(&self.inline_facts());
+        // A move held back by the staged-edits question has not happened yet:
+        // Cancel returns to the staged row, which keeps its focus.
+        if follow != Follow::AskBeforeLeaving {
+            let selected =
+                self.directory_tree
+                    .selected_row()
+                    .map(|row| inline_file_diff::SelectedRow {
+                        path: &row.relative_path,
+                        is_dir: row.is_dir(),
+                    });
+            let on_tree = self.view_mode() == ViewMode::DirectoryTree;
+            self.inline_panel.settle_focus(on_tree, selected);
+        }
         match follow {
             Follow::Keep | Follow::AskBeforeLeaving => {}
             Follow::Close => self.close_inline_session(),
