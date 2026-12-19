@@ -7,6 +7,7 @@
 use super::*;
 use crate::diff_view::gutter::{diff_gutter, DiffGutter};
 use crate::diff_view::{DiffLine, DiffRow};
+use crate::side::Pair;
 use similar::{ChangeTag, TextDiff};
 
 /// Format a `SystemTime` as a relative time string (e.g. "3d ago", "1y ago").
@@ -245,52 +246,19 @@ fn push_diff_display_cells(
     }
 }
 
-/// Paint the file-diff content region (identical notice, info bar, dual panes).
-///
-/// Does not touch top bar or footer — those stay on the [`draw`] shell.
-/// Geometry comes from `layout` (shell/`diff_layout`); line data from `view`.
-pub fn draw_diff_content(f: &mut Frame, view: &DiffView<'_>, layout: &DiffLayout) {
+/// Each pane's lines as File Diff paints them, inside a pane `pane_inner`
+/// columns wide: the rows `view` lends, wrapped or scrolled, with gutters,
+/// markers, intraline highlights, and the hunk and cursor backgrounds,
+/// windowed to `view.visible_height` from `view.skip`.
+pub(crate) fn pane_lines(view: &DiffView<'_>, pane_inner: usize) -> Pair<Vec<Line<'static>>> {
     let theme = view.theme;
-    let show_identical = layout.show_identical;
-
-    if show_identical && !view.loading {
-        let msg = Paragraph::new(Line::from(Span::styled(
-            " ✓ Both files are identical — no differences found.",
-            Style::default().fg(theme.success).bold(),
-        )));
-        f.render_widget(msg, layout.notice);
-    }
-
-    // Info bar: size + SHA-256 hash for each side, above the pane borders
-    let left_info = build_diff_info_spans(
-        view.info,
-        Side::Left,
-        view.left_hash,
-        view.left_line_ending,
-        theme,
-    );
-    let right_info = build_diff_info_spans(
-        view.info,
-        Side::Right,
-        view.right_hash,
-        view.right_line_ending,
-        theme,
-    );
-    f.render_widget(Paragraph::new(left_info), layout.info_left);
-    f.render_widget(Paragraph::new(right_info), layout.info_right);
-
     let max_visible = view.visible_height;
-    let (_, pane_inner) = layout.pane_text_size();
     let left_gutter = diff_gutter(view.left_line_count, pane_inner);
     let right_gutter = diff_gutter(view.right_line_count, pane_inner);
     // The width `FileDiffState` took from `view::prepare_frame` — wrap and
     // h-scroll must not recompute a second one from `layout` (ADR-0002). The
     // active hunk arrives resolved at that same width.
     let content_width = view.content_width;
-
-    let Some(info) = view.info else {
-        return;
-    };
 
     let mut left_physical: Vec<DiffDisplayCell> = Vec::new();
     let mut right_physical: Vec<DiffDisplayCell> = Vec::new();
@@ -395,19 +363,64 @@ pub fn draw_diff_content(f: &mut Frame, view: &DiffView<'_>, layout: &DiffLayout
         physical_row += max_lines;
     }
 
-    let left_lines: Vec<Line> = left_physical
+    let left = left_physical
         .into_iter()
         .skip(view.skip)
         .take(max_visible)
         .map(|cell| line_from_diff_cell(&cell, theme))
         .collect();
 
-    let right_lines: Vec<Line> = right_physical
+    let right = right_physical
         .into_iter()
         .skip(view.skip)
         .take(max_visible)
         .map(|cell| line_from_diff_cell(&cell, theme))
         .collect();
+    Pair::new(left, right)
+}
+
+/// Paint the file-diff content region (identical notice, info bar, dual panes).
+///
+/// Does not touch top bar or footer — those stay on the [`draw`] shell.
+/// Geometry comes from `layout` (shell/`diff_layout`); line data from `view`.
+pub fn draw_diff_content(f: &mut Frame, view: &DiffView<'_>, layout: &DiffLayout) {
+    let theme = view.theme;
+    let show_identical = layout.show_identical;
+
+    if show_identical && !view.loading {
+        let msg = Paragraph::new(Line::from(Span::styled(
+            " ✓ Both files are identical — no differences found.",
+            Style::default().fg(theme.success).bold(),
+        )));
+        f.render_widget(msg, layout.notice);
+    }
+
+    // Info bar: size + SHA-256 hash for each side, above the pane borders
+    let left_info = build_diff_info_spans(
+        view.info,
+        Side::Left,
+        view.left_hash,
+        view.left_line_ending,
+        theme,
+    );
+    let right_info = build_diff_info_spans(
+        view.info,
+        Side::Right,
+        view.right_hash,
+        view.right_line_ending,
+        theme,
+    );
+    f.render_widget(Paragraph::new(left_info), layout.info_left);
+    f.render_widget(Paragraph::new(right_info), layout.info_right);
+
+    let Some(info) = view.info else {
+        return;
+    };
+    let (_, pane_inner) = layout.pane_text_size();
+    let Pair {
+        left: left_lines,
+        right: right_lines,
+    } = pane_lines(view, pane_inner);
 
     // Build pane titles: " [1] /truncated/path/file.txt (3d ago) "
     let left_title = build_diff_pane_title(
@@ -1620,30 +1633,31 @@ mod tests {
             has_pair: true,
             footer_rows: 1,
         };
-        let backend = TestBackend::new(80, 24);
-        let mut terminal = Terminal::new(backend).unwrap();
         let layout = diff_layout(&inputs, Rect::new(0, 0, 80, 24));
         let (visible_height, content_width) =
             diff_content_geometry(&layout, fixture.rows.as_slice());
         let view = fixture.view(false, 0, 0, visible_height, content_width);
-        terminal
-            .draw(|f| draw_diff_content(f, &view, &layout))
-            .unwrap();
-        let buffer = terminal.backend().buffer();
-        let old_row = buffer_row_string(buffer, find_row_containing(buffer, "old"));
-        let new_row = buffer_row_string(buffer, find_row_containing(buffer, "new"));
-        let keep_row = buffer_row_string(buffer, find_row_containing(buffer, "keep"));
-        assert!(
-            old_row.contains("2") && old_row.contains('-') && old_row.contains('│'),
-            "delete gutter: {old_row}"
+        let (_, pane_inner) = layout.pane_text_size();
+        let lines = pane_lines(&view, pane_inner);
+        let text = |line: &Line<'_>| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        };
+        let left: Vec<String> = lines.left.iter().map(text).collect();
+        let right: Vec<String> = lines.right.iter().map(text).collect();
+        assert_eq!(
+            left,
+            ["1   │ keep", "2 - │ old"],
+            "context, then the delete"
         );
-        assert!(
-            new_row.contains("2") && new_row.contains('+') && new_row.contains('│'),
-            "insert gutter: {new_row}"
-        );
-        assert!(
-            keep_row.contains("1") && !keep_row.contains('-') && !keep_row.contains('+'),
-            "context has a blank marker: {keep_row}"
+        assert_eq!(
+            right,
+            ["1   │ keep", "2 + │ new"],
+            "context, then the insert"
         );
     }
 
