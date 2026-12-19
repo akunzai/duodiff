@@ -50,6 +50,13 @@ cancelled or retried in one place; a file pair named on the command line is
 read once at startup and File Diff opens on that read.
 _Avoid_: diff view, diff screen (the painting alone)
 
+**Inline panel**:
+**File Diff** presented below the **Directory Tree**'s two panes, on the same
+session full-screen File Diff uses. It is part of the Directory Tree **Screen**,
+not a Screen of its own. It follows the selected row, and it asks before leaving
+a row whose staged edits are not written.
+_Avoid_: preview, diff pane, inline File Diff (as a Screen)
+
 **Screen**:
 One of the four things duodiff shows: the Directory Tree, File Diff, Config,
 or Help. The Screens opened on the way to the current one form the way back:
