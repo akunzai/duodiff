@@ -248,7 +248,9 @@ pub struct TreeLayoutInputs {
     /// when the terminal is too short for both it and the tree
     /// ([`MIN_PANEL_ROWS`] each) — a data want is not a layout guarantee.
     pub inline_panel_requested: bool,
-    /// The panel's share of the body height, 20-80 (`AppSettings::inline_diff_height_percent`).
+    /// The panel's share of the body height, within
+    /// [`crate::settings::INLINE_DIFF_HEIGHT_MIN`]..=[`crate::settings::INLINE_DIFF_HEIGHT_MAX`]
+    /// (`AppSettings::inline_diff_height_percent`).
     pub inline_panel_percent: u8,
     /// What the panel's File Diff is laid out by, once it is ready to paint
     /// one; `None` while it loads or reports why it cannot.
@@ -327,7 +329,10 @@ pub fn tree_layout(inputs: &TreeLayoutInputs, area: Rect) -> TreeLayout {
 /// Split the Directory Tree's body into the tree's share and the inline
 /// panel's, or `None` when the two cannot both keep [`MIN_PANEL_ROWS`].
 fn split_inline_panel(percent: u8, available: Rect) -> Option<(Rect, Rect)> {
-    let percent = u32::from(percent.clamp(20, 80));
+    let percent = u32::from(percent.clamp(
+        crate::settings::INLINE_DIFF_HEIGHT_MIN,
+        crate::settings::INLINE_DIFF_HEIGHT_MAX,
+    ));
     let inline_height = ((u32::from(available.height) * percent) / 100) as u16;
     let tree_height = available.height.saturating_sub(inline_height);
     if inline_height < MIN_PANEL_ROWS || tree_height < MIN_PANEL_ROWS {
