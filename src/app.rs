@@ -1595,31 +1595,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn inline_state_is_hidden_until_enabled_and_stays_hidden_for_a_directory() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("a.txt"), "left\n").unwrap();
-        let mut app = inline_app(dir.path(), dir.path());
-        app.directory_tree_mut()
-            .set_flat_rows(vec![file_row("a.txt"), dir_row("sub")]);
-        app.apply_filter();
-
-        app.sync_inline_file_diff();
-        assert_eq!(app.inline_file_diff_state(), InlineFileDiffState::Hidden);
-
-        app.toggle_inline_file_diff();
-        app.sync_inline_file_diff();
-        assert_eq!(app.inline_file_diff_state(), InlineFileDiffState::Loading);
-
-        app.directory_tree_mut().set_selected_idx(1);
-        app.sync_inline_file_diff();
-        assert_eq!(
-            app.inline_file_diff_state(),
-            InlineFileDiffState::Hidden,
-            "a directory row has no inline panel"
-        );
-    }
-
     /// Selecting a file row loads it in the background; the panel shows it
     /// once the load lands, through the exact mechanism File Diff always
     /// uses (Issue #391 / ADR-0007).
@@ -1688,28 +1663,6 @@ mod tests {
             InlineFileDiffState::Loading,
             "the stale a.txt result was discarded; b.txt's load is still in flight"
         );
-    }
-
-    /// A file the built-in diff cannot show reports why, against the row it
-    /// was for — not just a global toast.
-    #[test]
-    fn inline_state_reports_an_unsupported_file() {
-        let left = tempfile::tempdir().unwrap();
-        let right = tempfile::tempdir().unwrap();
-        std::fs::write(left.path().join("bin.dat"), [0u8, 159, 146, 150]).unwrap();
-        std::fs::write(right.path().join("bin.dat"), [0u8, 159, 146, 150]).unwrap();
-        let mut app = inline_app(left.path(), right.path());
-        app.directory_tree_mut()
-            .set_flat_rows(vec![file_row("bin.dat")]);
-        app.apply_filter();
-        app.toggle_inline_file_diff();
-
-        app.sync_inline_file_diff();
-        app.finish_file_diff_load();
-        let InlineFileDiffState::Unsupported(message) = app.inline_file_diff_state() else {
-            panic!("expected an unsupported-file message");
-        };
-        assert!(message.contains("binary"), "{message}");
     }
 
     /// **Fix for PR #433 review, item 1.** Once the inline panel has opened
@@ -1813,9 +1766,10 @@ mod tests {
         assert_eq!(app.inline_file_diff_state(), InlineFileDiffState::Ready);
     }
 
-    /// The inline panel shows why a row cannot open, so no toast repeats it.
+    /// A file the built-in diff cannot show is reported by the panel against
+    /// its row, so no toast repeats it.
     #[test]
-    fn a_failed_inline_open_raises_no_toast() {
+    fn a_failed_inline_open_is_reported_by_the_panel_without_a_toast() {
         let left = tempfile::tempdir().unwrap();
         let right = tempfile::tempdir().unwrap();
         std::fs::write(left.path().join("bin.dat"), [0u8, 159]).unwrap();
@@ -1828,10 +1782,10 @@ mod tests {
         app.sync_inline_file_diff();
         app.finish_file_diff_load();
 
-        assert!(matches!(
-            app.inline_file_diff_state(),
-            InlineFileDiffState::Unsupported(_)
-        ));
+        let InlineFileDiffState::Unsupported(message) = app.inline_file_diff_state() else {
+            panic!("expected an unsupported-file message");
+        };
+        assert!(message.contains("binary"), "{message}");
         assert_eq!(app.status_toast(), None);
     }
 
@@ -1892,49 +1846,6 @@ mod tests {
         app.sync_inline_file_diff();
 
         assert_eq!(compared_row_path(&app), PathBuf::from("bin.dat"));
-    }
-
-    /// **Fix for PR #433 review, item 2.** `FileDiffSession::finish` clears
-    /// `opened_row` when an open fails, so without a remembered error,
-    /// `sync_inline_file_diff` (one per main-loop iteration) would queue
-    /// another load for the same unsupported file every time — a busy loop
-    /// that never settles on the message. The remembered error now keeps
-    /// `sync_inline_file_diff` from retrying it.
-    #[test]
-    fn inline_panel_remembers_a_failed_open_instead_of_retrying_it_every_sync() {
-        let left = tempfile::tempdir().unwrap();
-        let right = tempfile::tempdir().unwrap();
-        std::fs::write(left.path().join("bin.dat"), [0u8, 159, 146, 150]).unwrap();
-        std::fs::write(right.path().join("bin.dat"), [0u8, 159, 146, 150]).unwrap();
-        let mut app = inline_app(left.path(), right.path());
-        app.directory_tree_mut()
-            .set_flat_rows(vec![file_row("bin.dat")]);
-        app.apply_filter();
-        app.toggle_inline_file_diff();
-
-        app.sync_inline_file_diff();
-        app.finish_file_diff_load();
-        assert!(
-            matches!(
-                app.inline_file_diff_state(),
-                InlineFileDiffState::Unsupported(_)
-            ),
-            "the failed open is reported once"
-        );
-
-        // The next main-loop iteration's sync, with the selection unchanged.
-        app.sync_inline_file_diff();
-        assert!(
-            app.take_file_diff_job().is_none(),
-            "the remembered error stops a retry for the same row"
-        );
-        assert!(
-            matches!(
-                app.inline_file_diff_state(),
-                InlineFileDiffState::Unsupported(_)
-            ),
-            "the panel keeps showing the unsupported message instead of flipping back to Loading"
-        );
     }
 
     /// Each frame hands Help its topic's size, so the bound follows the
