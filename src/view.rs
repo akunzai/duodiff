@@ -2,7 +2,7 @@
 
 use crate::app::{App, FlatRow, HelpTopic, ViewMode};
 use crate::diff::{DiffState, TreeSummary};
-use crate::side::Side;
+use crate::side::{Pair, Side};
 use crate::theme::Theme;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -514,7 +514,7 @@ pub struct DiffView<'a> {
     pub visible_height: usize,
     pub content_width: usize,
     /// What File Diff shows about each side's file.
-    pub sides: crate::side::Pair<DiffSideView<'a>>,
+    pub sides: Pair<DiffSideView<'a>>,
     pub info: Option<FilePairInfoView>,
     pub theme: Theme,
 }
@@ -1054,7 +1054,7 @@ pub(crate) fn diff(app: &App) -> DiffView<'_> {
         content_width: diff.content_width(),
         info: pair_info(app),
         theme: app.settings().theme(),
-        sides: crate::side::Pair::from_fn(|side| DiffSideView {
+        sides: Pair::from_fn(|side| DiffSideView {
             line_count: diff.line_count(side),
             file: std::mem::take(files.side_mut(side)),
             hash: diff.hash(side),
