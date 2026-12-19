@@ -173,7 +173,18 @@ pub struct Commands {
     pending: Option<confirm::Pending>,
     /// What a staged-changes question on screen holds back, so any Cancel —
     /// its button, Esc, or the close glyph — can settle it.
-    staged_gate: Option<app::AfterStaged>,
+    staged_gate: Option<Held>,
+}
+
+/// What a staged-changes question holds back, to carry on with once the
+/// edits are saved or discarded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Held {
+    /// A Command that would have dropped the edits; it runs again, through
+    /// [`Commands::execute`]'s checks, once there are none.
+    Command(Command),
+    /// The Inline panel following the Directory Tree's new selection.
+    RowChange,
 }
 
 /// Where a Command hands the terminal to an external diff tool or editor.
@@ -225,14 +236,14 @@ impl Commands {
             return;
         }
         if app.sync_inline_file_diff() == app::Follow::AskBeforeLeaving {
-            self.ask_staged(app, app::AfterStaged::ChangeRow);
+            self.ask_staged(app, Held::RowChange);
         }
     }
 
     /// Ask to save or discard staged edits before `after`, or to stay.
-    fn ask_staged(&mut self, app: &mut App, after: app::AfterStaged) -> Outcome {
-        let outcome = self.confirm(app, staged_close_prompt(app, after));
-        self.staged_gate = Some(after);
+    fn ask_staged(&mut self, app: &mut App, held: Held) -> Outcome {
+        let outcome = self.confirm(app, staged_close_prompt(app));
+        self.staged_gate = Some(held);
         outcome
     }
 
@@ -243,7 +254,7 @@ impl Commands {
         terminal: &mut dyn TerminalHandoff,
     ) -> Result<Outcome, Box<dyn std::error::Error>> {
         match invocation {
-            Invocation::Confirmation(action) => Ok(self.answer_confirmation(app, action)),
+            Invocation::Confirmation(action) => Ok(self.answer_confirmation(app, action, terminal)),
             Invocation::Command(command) => self.run_command(app, command, terminal),
         }
     }
@@ -277,6 +288,11 @@ impl Commands {
                 Some((_, Availability::Ready(plan))) => plan,
             }
         };
+        // Never drop unwritten work: ask first, and run this Command again
+        // once the edits are saved or discarded (Issue #235).
+        if must_settle_staged(app, command) {
+            return Ok(self.ask_staged(app, Held::Command(command)));
+        }
         let mut outcome = Outcome::Completed;
         match command {
             Command::ExternalDiff => {
@@ -303,9 +319,6 @@ impl Commands {
                     };
                 }
             }
-            Command::SwapPaths if app.has_staged_session() => {
-                outcome = self.ask_staged(app, app::AfterStaged::SwapPaths);
-            }
             Command::SwapPaths => {
                 app.swap_paths();
                 outcome = Outcome::Message {
@@ -319,9 +332,6 @@ impl Commands {
             Command::Config => app.open_config(),
             Command::Help => app.open_help(),
             Command::Filter => app.directory_tree_mut().open(),
-            Command::Quit if app.has_staged_session() => {
-                outcome = self.ask_staged(app, app::AfterStaged::Quit);
-            }
             Command::Quit => {
                 app.request_quit();
                 return Ok(Outcome::ExitRequested);
@@ -390,26 +400,16 @@ impl Commands {
             // full-screen File Diff does.
             Command::Back if app.inline_panel_focused() => app.leave_inline_panel(),
             Command::Back => match app.view_mode() {
-                // Never walk out on unwritten work: the dirty gate asks first
-                // (Issue #235).
                 app::ViewMode::FileDiff => {
-                    if app.cancel_file_diff_reload() {
-                        // Back while a reload reads cancels the reload alone:
-                        // what File Diff shows, staged edits included, stays.
-                    } else if app.diff().is_dirty() && !app.file_diff_returns_to_inline_panel() {
-                        outcome = self.ask_staged(app, app::AfterStaged::Leave);
-                    } else {
+                    // Back while a reload reads cancels the reload alone:
+                    // what File Diff shows, staged edits included, stays.
+                    if !app.cancel_file_diff_reload() {
                         app.leave_file_diff();
                     }
                 }
                 app::ViewMode::ConfigMenu => app.close_config(),
                 _ => app.close_help(),
             },
-            Command::ToggleInlinePanel
-                if app.inline_file_diff_enabled() && app.has_staged_session() =>
-            {
-                outcome = self.ask_staged(app, app::AfterStaged::HidePanel);
-            }
             Command::ToggleInlinePanel => {
                 let enabled = app.toggle_inline_file_diff();
                 outcome = Outcome::Message {
@@ -620,7 +620,28 @@ fn staged_save_prompt(app: &App) -> app::ConfirmModal {
 
 /// The dirty gate before `after` would close File Diff's session: save,
 /// discard, or stay.
-fn staged_close_prompt(app: &App, after: app::AfterStaged) -> app::ConfirmModal {
+/// Whether running `command` now would drop staged edits that are not
+/// written yet, so it must ask first. The one list of Commands the
+/// staged-changes question guards.
+fn must_settle_staged(app: &App, command: Command) -> bool {
+    match command {
+        Command::Quit | Command::SwapPaths => app.has_staged_session(),
+        Command::ToggleInlinePanel => app.inline_file_diff_enabled() && app.has_staged_session(),
+        // Back from the Inline panel only hands focus back, and Back during a
+        // reload cancels the reload; neither leaves the edits. Leaving File
+        // Diff while the panel keeps its session does not either.
+        Command::Back => {
+            app.view_mode() == app::ViewMode::FileDiff
+                && !app.inline_panel_focused()
+                && !app.file_diff_reloading()
+                && app.diff().is_dirty()
+                && !app.file_diff_returns_to_inline_panel()
+        }
+        _ => false,
+    }
+}
+
+fn staged_close_prompt(app: &App) -> app::ConfirmModal {
     app::ConfirmModal {
         title: "Staged changes not saved".to_string(),
         headline: "This file diff has staged changes that are not written yet.".to_string(),
@@ -629,12 +650,12 @@ fn staged_close_prompt(app: &App, after: app::AfterStaged) -> app::ConfirmModal 
             app::ConfirmChoice {
                 key: 's',
                 label: "Save".to_string(),
-                action: app::ConfirmAction::SaveStagedThen(after),
+                action: app::ConfirmAction::SaveStagedThen,
             },
             app::ConfirmChoice {
                 key: 'd',
                 label: "Discard".to_string(),
-                action: app::ConfirmAction::DiscardStagedThen(after),
+                action: app::ConfirmAction::DiscardStagedThen,
             },
             app::ConfirmChoice {
                 key: 'c',
@@ -650,16 +671,16 @@ fn staged_close_prompt(app: &App, after: app::AfterStaged) -> app::ConfirmModal 
 /// carries on with what it held back; Cancel abandons that too.
 fn save_conflict_prompt(
     conflicted: &[std::path::PathBuf],
-    then: Option<app::AfterStaged>,
+    then: Option<Held>,
 ) -> app::ConfirmModal {
     let mut lines = staged_target_lines(conflicted);
     lines.push(String::new());
     lines.push("Saving would overwrite those changes.".to_string());
     let way_out = match then {
-        Some(after) => app::ConfirmChoice {
+        Some(_) => app::ConfirmChoice {
             key: 'd',
             label: "Discard staged changes and continue".to_string(),
-            action: app::ConfirmAction::DiscardStagedThen(after),
+            action: app::ConfirmAction::DiscardStagedThen,
         },
         None => app::ConfirmChoice {
             key: 'r',
@@ -2103,16 +2124,8 @@ mod tests {
         assert_eq!(
             choices(&modal),
             vec![
-                (
-                    's',
-                    "Save",
-                    app::ConfirmAction::SaveStagedThen(crate::app::AfterStaged::Leave)
-                ),
-                (
-                    'd',
-                    "Discard",
-                    app::ConfirmAction::DiscardStagedThen(crate::app::AfterStaged::Leave)
-                ),
+                ('s', "Save", app::ConfirmAction::SaveStagedThen),
+                ('d', "Discard", app::ConfirmAction::DiscardStagedThen),
                 ('c', "Cancel", app::ConfirmAction::Cancel),
             ]
         );
@@ -2226,9 +2239,7 @@ mod tests {
         );
 
         assert_eq!(
-            harness.answer(app::ConfirmAction::DiscardStagedThen(
-                crate::app::AfterStaged::Leave
-            )),
+            harness.answer(app::ConfirmAction::DiscardStagedThen),
             Outcome::Completed
         );
         assert_eq!(harness.app.view_mode(), ViewMode::DirectoryTree);
@@ -2929,9 +2940,7 @@ mod tests {
         assert_eq!(modal.title, "Staged changes not saved");
         assert!(modal.lines[0].ends_with("a.txt"), "{:?}", modal.lines);
 
-        harness.answer(app::ConfirmAction::SaveStagedThen(
-            app::AfterStaged::ChangeRow,
-        ));
+        harness.answer(app::ConfirmAction::SaveStagedThen);
         assert_eq!(
             std::fs::read_to_string(right.path().join("a.txt")).unwrap(),
             "keep\nleft-line\n",
@@ -2951,9 +2960,7 @@ mod tests {
     fn discarding_on_a_row_change_drops_the_edits_and_follows_the_selection() {
         let (mut harness, _left, right) = staged_inline_harness();
         move_to(&mut harness, "c.txt");
-        harness.answer(app::ConfirmAction::DiscardStagedThen(
-            app::AfterStaged::ChangeRow,
-        ));
+        harness.answer(app::ConfirmAction::DiscardStagedThen);
         loop_sync(&mut harness);
         assert!(!harness.app.diff().is_dirty());
         assert_eq!(opened(&harness), Some("c.txt".into()));
@@ -3000,9 +3007,7 @@ mod tests {
             let (mut harness, _left, right) = staged_inline_harness();
             std::fs::write(right.path().join("a.txt"), "changed elsewhere\n").unwrap();
             move_to(&mut harness, "c.txt");
-            harness.answer(app::ConfirmAction::SaveStagedThen(
-                app::AfterStaged::ChangeRow,
-            ));
+            harness.answer(app::ConfirmAction::SaveStagedThen);
             let modal = prompt(&harness);
             assert_eq!(modal.title, "Files changed on disk");
             assert_eq!(
@@ -3011,7 +3016,7 @@ mod tests {
                     (
                         'd',
                         "Discard staged changes and continue",
-                        app::ConfirmAction::DiscardStagedThen(app::AfterStaged::ChangeRow)
+                        app::ConfirmAction::DiscardStagedThen
                     ),
                     ('c', "Cancel", app::ConfirmAction::Cancel),
                 ]
@@ -3035,39 +3040,55 @@ mod tests {
         }
     }
 
+    /// The staged-changes question guards each Command that would drop the
+    /// edits; Cancel keeps them, and Save or Discard runs the Command again,
+    /// with the outcome it has when nothing is staged.
     #[test]
-    fn hiding_quitting_and_swapping_ask_first_while_edits_are_staged() {
-        for (command, after) in [
-            (Command::ToggleInlinePanel, app::AfterStaged::HidePanel),
-            (Command::Quit, app::AfterStaged::Quit),
-            (Command::SwapPaths, app::AfterStaged::SwapPaths),
+    fn hiding_quitting_and_swapping_ask_first_then_run_as_unstaged() {
+        for command in [
+            Command::ToggleInlinePanel,
+            Command::Quit,
+            Command::SwapPaths,
         ] {
-            let (mut harness, _left, _right) = staged_inline_harness();
-            harness.run(Command::FocusLeft);
-            let modal = harness.ask(command);
-            assert_eq!(
-                modal.choices[1].action,
-                app::ConfirmAction::DiscardStagedThen(after)
-            );
-            harness.answer(app::ConfirmAction::Cancel);
-            assert!(harness.app.diff().is_dirty(), "{command:?}: kept");
-            assert!(!harness.app.should_quit());
-            assert!(harness.app.inline_file_diff_enabled());
+            for answer in [
+                app::ConfirmAction::SaveStagedThen,
+                app::ConfirmAction::DiscardStagedThen,
+            ] {
+                let (mut harness, _left, _right) = staged_inline_harness();
+                harness.run(Command::FocusLeft);
+                let modal = harness.ask(command);
+                assert_eq!(
+                    modal.choices[1].action,
+                    app::ConfirmAction::DiscardStagedThen
+                );
+                harness.answer(app::ConfirmAction::Cancel);
+                assert!(harness.app.diff().is_dirty(), "{command:?}: kept");
+                assert!(!harness.app.should_quit());
+                assert!(harness.app.inline_file_diff_enabled());
 
-            harness.ask(command);
-            let outcome = harness.answer(app::ConfirmAction::DiscardStagedThen(after));
-            assert!(!harness.app.diff().is_dirty(), "{command:?}: discarded");
-            match after {
-                app::AfterStaged::HidePanel => {
-                    assert!(!harness.app.inline_file_diff_enabled())
-                }
-                app::AfterStaged::Quit => assert_eq!(outcome, Outcome::ExitRequested),
-                _ => assert_eq!(
-                    outcome,
-                    Outcome::Message {
-                        text: "Swapped left ↔ right".into()
+                harness.ask(command);
+                let outcome = harness.answer(answer.clone());
+                assert!(
+                    !harness.app.diff().is_dirty(),
+                    "{command:?} {answer:?}: settled"
+                );
+                let expected = match command {
+                    Command::ToggleInlinePanel => Outcome::Message {
+                        text: "Inline File Diff panel hidden".into(),
+                    },
+                    Command::Quit => Outcome::ExitRequested,
+                    _ => Outcome::Message {
+                        text: "Swapped left ↔ right".into(),
+                    },
+                };
+                assert_eq!(outcome, expected, "{command:?} {answer:?}");
+                match command {
+                    Command::ToggleInlinePanel => {
+                        assert!(!harness.app.inline_file_diff_enabled())
                     }
-                ),
+                    Command::Quit => assert!(harness.app.should_quit()),
+                    _ => {}
+                }
             }
         }
     }

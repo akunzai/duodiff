@@ -50,29 +50,15 @@ pub enum ConfirmAction {
     /// Write every dirty working buffer, keeping the File Diff session open.
     SaveStaged,
     /// Write every dirty working buffer, then carry on with what the gate held
-    /// back — only if the write succeeds.
-    SaveStagedThen(AfterStaged),
+    /// back — only if the write succeeds. What it held back is Commands'.
+    SaveStagedThen,
     /// Throw the staged edits away, then carry on with what the gate held back.
-    DiscardStagedThen(AfterStaged),
+    DiscardStagedThen,
     /// Re-read both sides from disk, discarding the staged edits. The only way
     /// forward when the files changed underneath the session.
     ReloadDiscardStaged,
     /// Close the dialog and do nothing.
     Cancel,
-}
-
-/// What a staged-changes gate held back, to carry on with once the edits are
-/// saved or discarded.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AfterStaged {
-    /// Leave full-screen File Diff.
-    Leave,
-    /// Let the inline panel follow the Directory Tree's new selection.
-    ChangeRow,
-    /// Hide the inline panel.
-    HidePanel,
-    Quit,
-    SwapPaths,
 }
 
 /// The result of writing the staged sides.
@@ -762,6 +748,12 @@ impl App {
         self.file_diff
             .reload(sources, hint, message.map(str::to_string));
         Ok(())
+    }
+
+    /// Whether File Diff is reading its pair again, which Back cancels
+    /// rather than leaving.
+    pub(crate) fn file_diff_reloading(&self) -> bool {
+        self.file_diff.is_reloading()
     }
 
     /// Stop a reload in flight, keeping what File Diff shows. Whether there
