@@ -24,7 +24,7 @@ pub use directory_tree::{DirectoryTreeState, FlatRow};
 pub use file_diff::FileDiffState;
 pub use help::{HelpState, HelpTopic};
 use inline_file_diff::InlineFileDiffPanel;
-pub(crate) use inline_file_diff::InlineFileDiffState;
+pub(crate) use inline_file_diff::{Follow, InlineFileDiffState};
 pub use palette::PaletteState;
 
 use crate::diff::{AlignedNode, FileInfo};
@@ -313,23 +313,18 @@ impl App {
         true
     }
 
-    /// The inline panel's diff and remembered errors describe the files as
-    /// they were before a scan. Read the shown row again, keeping its diff on
-    /// screen until the new one lands; anything else the next sync reopens.
+    /// After a scan, read the Inline panel's row again or close the session,
+    /// as the panel decides (ADR-0009).
     fn refresh_inline_file_diff(&mut self) {
-        self.inline_panel.clear_error();
-        // Staged edits stay as they are; saving them checks the files
-        // against what was read (Issue #235).
-        if self.file_diff.content().is_dirty() {
-            return;
-        }
-        let shown = !self.file_diff.loading().in_progress()
-            && self.file_diff.opened_row().is_some_and(|opened| {
-                self.selected_row()
-                    .is_some_and(|row| row.relative_path == opened.relative_path)
-            });
-        if !(shown && self.reload_file_diff(None).is_ok()) {
-            self.file_diff.close();
+        self.inline_panel.forget_failure();
+        match self.inline_panel.after_scan(&self.inline_facts()) {
+            inline_file_diff::AfterScan::Keep => {}
+            inline_file_diff::AfterScan::Reload => {
+                if self.reload_file_diff(None).is_err() {
+                    self.file_diff.close();
+                }
+            }
+            inline_file_diff::AfterScan::Close => self.file_diff.close(),
         }
     }
 
@@ -827,11 +822,7 @@ impl App {
     /// Whether leaving File Diff hands its session back to the inline panel,
     /// which keeps it, staged edits included, instead of closing it.
     pub(crate) fn file_diff_returns_to_inline_panel(&self) -> bool {
-        self.inline_panel.is_enabled()
-            && self.file_pair.is_none()
-            && self
-                .navigation
-                .is_above(ViewMode::FileDiff, ViewMode::DirectoryTree)
+        self.inline_panel.keeps_session(&self.inline_facts())
     }
 
     /// File Diff's load in flight, if any.
@@ -859,9 +850,7 @@ impl App {
             .opened_row()
             .map(|row| row.relative_path.clone());
         match self.file_diff.finish(generation, result) {
-            LoadOutcome::Opened => {
-                self.inline_panel.clear_error();
-            }
+            LoadOutcome::Opened => self.inline_panel.forget_failure(),
             LoadOutcome::Stale => {}
             LoadOutcome::Reloaded { message, info } => {
                 if self.file_pair.is_some() {
@@ -872,103 +861,80 @@ impl App {
                 }
             }
             LoadOutcome::ReloadFailed(error) => {
-                // On the Directory Tree, a reload is the inline panel's after
+                // On the Directory Tree, a reload is the Inline panel's after
                 // a scan: the panel says why, as a failed open does.
-                match opening_path.filter(|_| self.view_mode() == ViewMode::DirectoryTree) {
-                    Some(path) => {
-                        self.file_diff.close();
-                        self.inline_panel.set_error(path, error);
-                    }
-                    None => self.set_status(format!("Reload failed: {error}"), true),
+                let on_tree = self.view_mode() == ViewMode::DirectoryTree;
+                match self.inline_panel.take_failure(on_tree, opening_path, error) {
+                    None => self.file_diff.close(),
+                    Some(error) => self.set_status(format!("Reload failed: {error}"), true),
                 }
             }
             LoadOutcome::OpenFailed(error) => {
-                // On the Directory Tree, an Open can only be the inline
-                // panel's background load (`BuiltinDiff` navigates to File
-                // Diff before its load lands), so the failure belongs to the
-                // row the panel tried to open. The panel shows the message,
-                // so it raises no toast.
-                let inline = self.view_mode() == ViewMode::DirectoryTree;
+                // Reported where the user is when it lands (ADR-0009): on the
+                // Directory Tree, by the Inline panel, with no toast.
+                let on_tree = self.view_mode() == ViewMode::DirectoryTree;
                 self.navigation.remove(ViewMode::FileDiff);
-                match opening_path.filter(|_| inline) {
-                    Some(path) => self.inline_panel.set_error(path, error),
-                    None => self.set_status(format!("Cannot open diff: {error}"), true),
+                if let Some(error) = self.inline_panel.take_failure(on_tree, opening_path, error) {
+                    self.set_status(format!("Cannot open diff: {error}"), true);
                 }
             }
+        }
+    }
+
+    /// What the Inline panel decides on, read now (ADR-0009).
+    fn inline_facts(&self) -> inline_file_diff::Facts<'_> {
+        inline_file_diff::Facts {
+            on_tree: self.view_mode() == ViewMode::DirectoryTree,
+            file_diff_above_tree: self
+                .navigation
+                .is_above(ViewMode::FileDiff, ViewMode::DirectoryTree),
+            file_pair: self.file_pair.is_some(),
+            filtering: self.directory_tree.active(),
+            selected: self
+                .selected_row()
+                .map(|row| inline_file_diff::SelectedRow {
+                    path: &row.relative_path,
+                    is_dir: row.is_dir(),
+                }),
+            opened: self
+                .file_diff
+                .opened_row()
+                .map(|row| row.relative_path.as_path()),
+            dirty: self.file_diff.content().is_dirty(),
+            loading: self.file_diff.loading().in_progress(),
+            reloading: self.file_diff.is_reloading(),
         }
     }
 
     /// What the inline File Diff panel below the Directory Tree panes should
     /// show for the selected row.
     pub(crate) fn inline_file_diff_state(&self) -> InlineFileDiffState<'_> {
-        if !self.inline_panel.is_enabled() || self.view_mode() != ViewMode::DirectoryTree {
-            return InlineFileDiffState::Hidden;
-        }
-        let Some(row) = self.selected_row() else {
-            return InlineFileDiffState::Hidden;
-        };
-        if row.is_dir() {
-            return InlineFileDiffState::Hidden;
-        }
-        if let Some(message) = self.inline_panel.error_for(&row.relative_path) {
-            return InlineFileDiffState::Unsupported(message);
-        }
-        match self.file_diff.opened_row() {
-            Some(opened) if opened.relative_path == row.relative_path => {
-                // A reload keeps the diff on screen until the new one lands.
-                if self.file_diff.loading().in_progress() && !self.file_diff.is_reloading() {
-                    InlineFileDiffState::Loading
-                } else {
-                    InlineFileDiffState::Ready
-                }
-            }
-            // The session is not (yet) open on this row: a load is about to
-            // be queued for it this tick (`sync_inline_file_diff`), so
-            // showing nothing beats showing a different row's diff.
-            _ => InlineFileDiffState::Hidden,
-        }
+        self.inline_panel.state(&self.inline_facts())
     }
 
-    /// Keep the inline File Diff panel's session matching the selected
-    /// Directory Tree row: start a background load for a newly selected
-    /// file, and close the session for a directory row or no selection.
-    pub(crate) fn sync_inline_file_diff(&mut self) {
-        if !self.inline_panel.is_enabled() || self.view_mode() != ViewMode::DirectoryTree {
-            return;
+    /// Keep the Inline panel's session on the selected Directory Tree row, as
+    /// the panel decides (ADR-0009): open a newly selected file, close for a
+    /// directory or no selection. When the selection left staged edits,
+    /// nothing changes and the answer says to ask first.
+    pub(crate) fn sync_inline_file_diff(&mut self) -> inline_file_diff::Follow {
+        use inline_file_diff::Follow;
+        let follow = self.inline_panel.follow(&self.inline_facts());
+        match follow {
+            Follow::Keep | Follow::AskBeforeLeaving => {}
+            Follow::Close => self.close_inline_session(),
+            Follow::Open => {
+                let Some(row) = self.selected_row().cloned() else {
+                    return follow;
+                };
+                let Some(sources) = self.compared_pair().map(|pair| pair.sources()) else {
+                    return follow;
+                };
+                let hint = self.external_diff_hint();
+                let context = self.settings.saved().diff_context;
+                self.file_diff.open(row, sources, hint, context);
+            }
         }
-        // Staged edits wait for the row-change gate (`Commands`); nothing
-        // here closes the session under them.
-        if self.has_staged_session() {
-            return;
-        }
-        let Some(row) = self.selected_row().cloned() else {
-            self.close_inline_session();
-            return;
-        };
-        if row.is_dir() {
-            self.close_inline_session();
-            return;
-        }
-        if self
-            .file_diff
-            .opened_row()
-            .is_some_and(|opened| opened.relative_path == row.relative_path)
-        {
-            return;
-        }
-        if self.inline_panel.error_for(&row.relative_path).is_some() {
-            // Remembered against this row: a failed open stays reported
-            // instead of retrying every sync, which busy-loops a background
-            // load that would only fail again.
-            return;
-        }
-        let Some(pair) = self.compared_pair() else {
-            return;
-        };
-        let sources = pair.sources();
-        let hint = self.external_diff_hint();
-        let context = self.settings.saved().diff_context;
-        self.file_diff.open(row, sources, hint, context);
+        follow
     }
 
     /// Close the shared `FileDiffSession` if it is open, so it cannot keep
@@ -976,8 +942,7 @@ impl App {
     pub(crate) fn close_inline_session(&mut self) {
         if self.file_diff.opened_row().is_some() {
             self.file_diff.close();
-            self.inline_panel.clear_error();
-            self.inline_panel.clear_declined();
+            self.inline_panel.session_closed();
         }
     }
 
@@ -994,22 +959,6 @@ impl App {
         self.file_pair.is_none()
             && self.file_diff.opened_row().is_some()
             && self.file_diff.content().is_dirty()
-    }
-
-    /// Whether the Directory Tree selection has left the row whose staged
-    /// edits the inline panel holds, so the panel must ask before following
-    /// it. Not while the filter is being typed, nor again for a selection the
-    /// user already declined to leave the edits for.
-    pub(crate) fn inline_row_change_pending(&self) -> bool {
-        if self.view_mode() != ViewMode::DirectoryTree
-            || self.directory_tree.active()
-            || !self.has_staged_session()
-        {
-            return false;
-        }
-        let selected = self.selected_row().map(|row| row.relative_path.clone());
-        let opened = self.file_diff.opened_row().map(|row| &row.relative_path);
-        selected.as_ref() != opened && !self.inline_panel.declined(selected.as_deref())
     }
 
     /// Cancel a row change: select the row with the staged edits again,

@@ -224,11 +224,9 @@ impl Commands {
         if app.confirm_modal().is_some() {
             return;
         }
-        if app.inline_row_change_pending() {
+        if app.sync_inline_file_diff() == app::Follow::AskBeforeLeaving {
             self.ask_staged(app, app::AfterStaged::ChangeRow);
-            return;
         }
-        app.sync_inline_file_diff();
     }
 
     /// Ask to save or discard staged edits before `after`, or to stay.
