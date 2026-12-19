@@ -89,7 +89,7 @@ pub(crate) enum Follow {
 /// What a finished scan does to the session the panel shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AfterScan {
-    /// Leave it: staged edits stay, and a save checks them against disk.
+    /// Leave it: unwritten edits stay, and a save checks them against disk.
     Keep,
     /// Read the shown row again, keeping its diff on screen meanwhile.
     Reload,
@@ -370,7 +370,7 @@ mod tests {
     }
 
     #[test]
-    fn follow_asks_once_for_a_declined_selection_until_the_session_closes() {
+    fn follow_does_not_ask_again_for_a_declined_selection_until_the_session_closes() {
         let mut panel = enabled();
         let staged = Facts {
             dirty: true,

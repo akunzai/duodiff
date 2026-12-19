@@ -924,10 +924,10 @@ impl App {
             Follow::Close => self.close_inline_session(),
             Follow::Open => {
                 let Some(row) = self.selected_row().cloned() else {
-                    return follow;
+                    return Follow::Keep;
                 };
                 let Some(sources) = self.compared_pair().map(|pair| pair.sources()) else {
-                    return follow;
+                    return Follow::Keep;
                 };
                 let hint = self.external_diff_hint();
                 let context = self.settings.saved().diff_context;
@@ -1787,6 +1787,11 @@ mod tests {
         };
         assert!(message.contains("binary"), "{message}");
         assert_eq!(app.status_toast(), None);
+
+        // The session forgot the row when the open failed; the next pass must
+        // not queue the same failing load again (a busy loop).
+        app.sync_inline_file_diff();
+        assert!(app.take_file_diff_job().is_none());
     }
 
     fn compared_row_path(app: &App) -> PathBuf {
