@@ -6,11 +6,19 @@
 
 <!-- List the key changes. -->
 
-## Testing
-
-- [ ] `mise run check` (runs fmt, clippy, test, and check)
-- [ ] Manually verified in the TUI (if applicable)
-
 ## Related Issues
 
 <!-- Closes #... Drop this section if there is no tracked issue. -->
+
+## Risk
+
+<!-- First line: `**Low** — reason` or `**Medium** — reason`. Add Impact, Evidence and Mitigation only when a revert would not undo the change or an external consumer is affected (docs/agents/pull-request.md). -->
+
+## Verification
+
+<!-- What was verified and the result, then what was not verified and why. Commands go in a collapsed <details> block at the end. -->
+
+## Checklist
+
+- [ ] `mise run check` (runs fmt, clippy, test, and check)
+- [ ] Manually verified in the TUI (if applicable)

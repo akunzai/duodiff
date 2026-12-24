@@ -57,6 +57,9 @@ CI runs the same gate on Ubuntu and re-runs `cargo test --locked` on
 Windows and macOS, so a platform-specific path can pass locally and fail
 there.
 
+The `#[cfg(windows)]` tests run only on Windows; run them on a Windows machine
+or the CI Windows job, not on whatever the agent happens to be on.
+
 ## Ports
 
 Not applicable. duodiff is a terminal application with no listening
