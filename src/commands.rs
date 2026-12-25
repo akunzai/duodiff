@@ -1129,6 +1129,11 @@ fn listed_on(
     Some(listed)
 }
 
+/// Whether `command` would run now, by the answer the inventory lists.
+pub(crate) fn can_run(app: &App, command: Command) -> bool {
+    matches!(listed(app, command), Some((_, Availability::Ready(_))))
+}
+
 pub(crate) fn inventory_entries(app: &App) -> Vec<CommandEntry> {
     // Focused on the inline panel: File Diff's order, then the rest of the
     // Directory Tree's, the same merge `listed` makes.

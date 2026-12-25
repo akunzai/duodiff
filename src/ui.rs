@@ -1096,7 +1096,7 @@ mod tests {
                     identical: 214,
                 }),
                 FooterRow::Palette {
-                    change_keys: false,
+                    actions: Vec::new(),
                     right_click: true,
                 },
             ],
@@ -1152,7 +1152,7 @@ mod tests {
                     is_error: true,
                 },
                 FooterRow::Palette {
-                    change_keys: false,
+                    actions: Vec::new(),
                     right_click: true,
                 },
             ],
@@ -1281,7 +1281,7 @@ mod tests {
                 },
                 FooterRow::Staged { can_undo: true },
                 FooterRow::Palette {
-                    change_keys: true,
+                    actions: crate::view::CHANGE_ACTIONS.to_vec(),
                     right_click: false,
                 },
             ],
@@ -1325,7 +1325,7 @@ mod tests {
             rows: vec![
                 FooterRow::Staged { can_undo: true },
                 FooterRow::Palette {
-                    change_keys: true,
+                    actions: crate::view::CHANGE_ACTIONS.to_vec(),
                     right_click: false,
                 },
             ],
@@ -1571,7 +1571,7 @@ mod tests {
                     diffs_only: false,
                 },
                 FooterRow::Palette {
-                    change_keys: false,
+                    actions: Vec::new(),
                     right_click: true,
                 },
             ],

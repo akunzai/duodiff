@@ -1,6 +1,7 @@
 //! Borrowed presentation snapshots assembled from application state.
 
 use crate::app::{App, FlatRow, HelpTopic, ViewMode};
+use crate::commands::Command;
 use crate::diff::{DiffState, TreeSummary};
 use crate::side::{Pair, Side};
 use crate::theme::Theme;
@@ -174,6 +175,10 @@ impl<'a> TreeRowsView<'a> {
         self.rows.len()
     }
 
+    pub fn get(self, idx: usize) -> Option<TreeRowView<'a>> {
+        self.rows.get(idx).map(TreeRowView::from)
+    }
+
     pub fn iter(self) -> impl Iterator<Item = TreeRowView<'a>> {
         self.rows.iter().map(TreeRowView::from)
     }
@@ -275,10 +280,11 @@ pub enum FooterRow<'a> {
         seconds: u64,
         spinner_frame: usize,
     },
-    /// How to open the Command Palette, after File Diff's change keys when
-    /// it has changes, and naming right-click where the Directory Tree has it.
+    /// What can be done most often with what is selected, each with its
+    /// label, then how to open the Command Palette for the rest, naming
+    /// right-click where the Directory Tree has it.
     Palette {
-        change_keys: bool,
+        actions: Vec<(Command, &'static str)>,
         right_click: bool,
     },
     /// A newer release is available.
@@ -963,9 +969,64 @@ fn update_row(app: &App) -> Option<FooterRow<'_>> {
         .map(|version| FooterRow::Update { version })
 }
 
+fn staged_row(app: &App) -> Option<FooterRow<'_>> {
+    let diff = app.diff();
+    diff.is_dirty().then(|| FooterRow::Staged {
+        can_undo: diff.can_undo(),
+    })
+}
+
+/// Moving between File Diff's change blocks and staging them.
+pub(crate) const CHANGE_ACTIONS: [(Command, &str); 4] = [
+    (Command::NextChange, "Next"),
+    (Command::PrevChange, "Prev"),
+    (Command::StageRightToLeft, "Hunk←"),
+    (Command::StageLeftToRight, "Hunk→"),
+];
+
+fn change_actions(app: &App) -> Vec<(Command, &'static str)> {
+    if app.diff().has_changes() {
+        CHANGE_ACTIONS.to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+/// What the Directory Tree's footer offers for the selected row, or for the
+/// Inline panel while it has focus: only what can run now. Nothing while a
+/// filter is typed, when these keys go into the query.
+fn tree_actions(app: &App) -> Vec<(Command, &'static str)> {
+    let tree = app.directory_tree();
+    if app.inline_panel_focused() {
+        return change_actions(app);
+    }
+    if tree.active() {
+        return Vec::new();
+    }
+    // A filtered list is flat, with no row to expand, and its own footer row
+    // already names the key that edits the filter.
+    let unfiltered = tree.pattern().is_empty() && !tree.diffs_only();
+    let mut actions = vec![(Command::BuiltinDiff, "Diff")];
+    if unfiltered {
+        actions.push(match app.selected_row() {
+            Some(row) if row.is_expanded => (Command::Collapse, "Collapse"),
+            _ => (Command::Expand, "Expand"),
+        });
+    }
+    actions.extend([
+        (Command::CopyLeftToRight, "Copy→"),
+        (Command::CopyRightToLeft, "Copy←"),
+    ]);
+    if unfiltered {
+        actions.push((Command::Filter, "Filter"));
+    }
+    actions.retain(|(command, _)| crate::commands::can_run(app, *command));
+    actions
+}
+
 /// The Directory Tree's footer, top to bottom: toast, the selected row's
-/// detail, the filter, the summary, the Command Palette hint or scan
-/// progress, and the update notice.
+/// detail, the filter, the summary, the Inline panel's staged edits, the row's
+/// actions and Command Palette hint or scan progress, and the update notice.
 pub(crate) fn tree_footer_rows(app: &App) -> Vec<FooterRow<'_>> {
     let tree = app.directory_tree();
     let mut rows: Vec<FooterRow<'_>> = toast_row(app).into_iter().collect();
@@ -990,6 +1051,10 @@ pub(crate) fn tree_footer_rows(app: &App) -> Vec<FooterRow<'_>> {
     if let Some(summary) = tree.tree_summary() {
         rows.push(FooterRow::Summary(summary));
     }
+    // The Inline panel's staged edits need the same way out as File Diff's.
+    if app.inline_panel_focused() {
+        rows.extend(staged_row(app));
+    }
     rows.push(if app.scan().in_progress() {
         FooterRow::Scanning {
             count: app.scan().progress_count(),
@@ -997,7 +1062,7 @@ pub(crate) fn tree_footer_rows(app: &App) -> Vec<FooterRow<'_>> {
         }
     } else {
         FooterRow::Palette {
-            change_keys: false,
+            actions: tree_actions(app),
             right_click: true,
         }
     });
@@ -1009,7 +1074,7 @@ pub(crate) fn tree_footer_rows(app: &App) -> Vec<FooterRow<'_>> {
 pub(crate) fn screen_footer_rows(app: &App) -> Vec<FooterRow<'_>> {
     let mut rows: Vec<FooterRow<'_>> = toast_row(app).into_iter().collect();
     rows.push(FooterRow::Palette {
-        change_keys: false,
+        actions: Vec::new(),
         right_click: false,
     });
     rows
@@ -1018,7 +1083,6 @@ pub(crate) fn screen_footer_rows(app: &App) -> Vec<FooterRow<'_>> {
 /// File Diff's footer, top to bottom: toast, the staged-edits hint, the
 /// change keys and Command Palette hint, and the update notice.
 pub(crate) fn diff_footer_rows(app: &App) -> Vec<FooterRow<'_>> {
-    let diff = app.diff();
     let mut rows: Vec<FooterRow<'_>> = toast_row(app).into_iter().collect();
     if let Some(seconds) = app.diff_loading().elapsed_seconds() {
         rows.push(FooterRow::LoadingFileDiff {
@@ -1026,13 +1090,9 @@ pub(crate) fn diff_footer_rows(app: &App) -> Vec<FooterRow<'_>> {
             spinner_frame: app.scan().spinner_frame(),
         });
     }
-    if diff.is_dirty() {
-        rows.push(FooterRow::Staged {
-            can_undo: diff.can_undo(),
-        });
-    }
+    rows.extend(staged_row(app));
     rows.push(FooterRow::Palette {
-        change_keys: diff.has_changes(),
+        actions: change_actions(app),
         right_click: false,
     });
     rows.extend(update_row(app));

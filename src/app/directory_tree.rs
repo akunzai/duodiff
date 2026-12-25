@@ -517,6 +517,13 @@ impl DirectoryTreeState {
         is_double_click
     }
 
+    /// Let the next click stand alone, for tests that do not wait out the
+    /// double-click window.
+    #[cfg(test)]
+    pub(crate) fn forget_click(&mut self) {
+        self.last_click_idx = None;
+    }
+
     /// Rebuild `rows` from the tree through the expand state, or through the
     /// current pattern and diffs-only flag while a filter applies. Leaves the
     /// cursor to [`DirectoryTreeState::apply_filter`].

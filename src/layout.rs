@@ -8,6 +8,7 @@
 
 use crate::commands::Command;
 use crate::hints::Hint;
+use crate::side::Side;
 use crate::view::{
     BaseScreenView, ConfigRowView, ConfigView, ConfirmChoiceView, ConfirmView, HelpTopicView,
     HelpView, ScreenView,
@@ -377,6 +378,35 @@ impl DiffLayout {
         let text = inner(self.left);
         (usize::from(text.height), usize::from(text.width))
     }
+
+    /// The line of either pane painted at `at`, counted from the top one.
+    fn line_at(&self, at: Position) -> Option<usize> {
+        [self.left, self.right]
+            .into_iter()
+            .map(inner)
+            .find(|text| text.contains(at))
+            .map(|text| usize::from(at.y - text.y))
+    }
+}
+
+/// Columns each level of the tree is indented by.
+pub(crate) const TREE_INDENT: usize = 2;
+/// Columns a row's disclosure marker takes, the gap after it included.
+pub(crate) const TREE_MARKER_WIDTH: usize = 2;
+
+/// The columns of `side`'s pane that show `row`'s disclosure marker, if that
+/// side has one: a directory in the unfiltered tree, whose rows are nested.
+fn tree_marker_columns(
+    row: &crate::view::TreeRowView<'_>,
+    side: Side,
+    is_filter_active: bool,
+) -> Option<std::ops::Range<usize>> {
+    let info = match side {
+        Side::Left => row.left,
+        Side::Right => row.right,
+    }?;
+    let start = row.depth * TREE_INDENT;
+    (info.is_dir && !is_filter_active).then(|| start..start + TREE_MARKER_WIDTH)
 }
 
 pub fn diff_layout(inputs: &DiffLayoutInputs, area: Rect) -> DiffLayout {
@@ -806,7 +836,12 @@ pub enum HitTarget {
     ScreenClose,
     /// An index into the Directory Tree's rows, scroll applied; may be past the end.
     TreeRow(usize),
-    /// Anywhere in the inline File Diff panel below the tree panes.
+    /// The disclosure marker of the directory at this index into the rows.
+    TreeMarker(usize),
+    /// A line of a File Diff pane, counted from the top one shown, on the
+    /// Screen or in the Inline panel; may be past the diff's end.
+    DiffLine(usize),
+    /// The inline File Diff panel below the tree panes, but on no diff line.
     InlinePanel,
     /// An index into the Config rows.
     ConfigRow(usize),
@@ -918,15 +953,34 @@ pub fn hit_test(screen: &ScreenView<'_>, area: Rect, column: u16, row: u16) -> O
     match &screen.base {
         BaseScreenView::DirectoryTree(view) => {
             let layout = tree_layout(&view.layout_inputs, area);
-            if layout.inline.is_some_and(|panel| panel.area.contains(at)) {
-                return Some(HitTarget::InlinePanel);
+            if let Some(panel) = layout.inline.filter(|panel| panel.area.contains(at)) {
+                let line = panel.diff.and_then(|diff| diff.line_at(at));
+                return Some(line.map_or(HitTarget::InlinePanel, HitTarget::DiffLine));
             }
             // Rows span the full width: both panes and the indicator between
             // them show the same row.
             let list = inner(layout.left);
             let offset = usize::from(row.checked_sub(list.y)?);
-            (offset < view.content.visible_height)
-                .then(|| HitTarget::TreeRow(view.content.scroll_offset + offset))
+            if offset >= view.content.visible_height {
+                return None;
+            }
+            let index = view.content.scroll_offset + offset;
+            let on_marker = view.content.rows.get(index).is_some_and(|row| {
+                Side::BOTH.into_iter().any(|side| {
+                    let pane = inner(match side {
+                        Side::Left => layout.left,
+                        Side::Right => layout.right,
+                    });
+                    pane.contains(at)
+                        && tree_marker_columns(&row, side, view.content.is_filter_active)
+                            .is_some_and(|columns| columns.contains(&usize::from(at.x - pane.x)))
+                })
+            });
+            Some(if on_marker {
+                HitTarget::TreeMarker(index)
+            } else {
+                HitTarget::TreeRow(index)
+            })
         }
         BaseScreenView::FileDiff(view) => {
             // With nothing to show, the painter draws no panes and no close
@@ -935,7 +989,10 @@ pub fn hit_test(screen: &ScreenView<'_>, area: Rect, column: u16, row: u16) -> O
                 return None;
             }
             let layout = diff_layout(&view.layout_inputs, area);
-            close_button_contains(layout.right, at).then_some(HitTarget::ScreenClose)
+            if close_button_contains(layout.right, at) {
+                return Some(HitTarget::ScreenClose);
+            }
+            layout.line_at(at).map(HitTarget::DiffLine)
         }
         BaseScreenView::Config(view) => {
             let body = config_layout(view.footer.height(), area).body;
@@ -967,7 +1024,7 @@ pub fn hit_test(screen: &ScreenView<'_>, area: Rect, column: u16, row: u16) -> O
 }
 
 /// The cells of the button painted at `at`: the key hint, dialog choice, close
-/// button, or link a click there would press. List rows are not buttons.
+/// button, disclosure marker, or link a click there would press. List rows are not buttons.
 pub fn button_at(screen: &ScreenView<'_>, area: Rect, at: Position) -> Option<Rect> {
     let target = hit_test(screen, area, at.x, at.y).filter(|target| {
         matches!(
@@ -977,6 +1034,7 @@ pub fn button_at(screen: &ScreenView<'_>, area: Rect, at: Position) -> Option<Re
                 | HitTarget::TopBarLink(_)
                 | HitTarget::PaletteClose
                 | HitTarget::ScreenClose
+                | HitTarget::TreeMarker(_)
                 | HitTarget::Hint(_)
         )
     })?;
@@ -1228,6 +1286,26 @@ mod tests {
         // Every other position, the top bar included, is absorbed.
         for (x, y) in [(0, 0), (75, 0), (popup.x, popup.y), (40, 23)] {
             assert_eq!(hit(&screen, Position::new(x, y)), Some(HitTarget::Modal));
+        }
+    }
+
+    /// The cells a disclosure marker is painted in are its target, in both
+    /// panes and at every depth, and no other cell is.
+    #[test]
+    fn a_painted_disclosure_marker_is_its_target() {
+        let mut app = app_on(ViewMode::DirectoryTree);
+        app.set_root_node(crate::test_support::nested_tree());
+        crate::view::prepare_frame(&mut app, AREA);
+        let screen = crate::view::assemble(&app);
+        let mut terminal = Terminal::new(TestBackend::new(AREA.width, AREA.height)).unwrap();
+        terminal.draw(|f| crate::ui::draw(f, &screen)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let is_marker = |at: Position| matches!(buffer[at].symbol(), "▸" | "▾");
+        assert!(AREA.positions().filter(|at| is_marker(*at)).count() > 2);
+        for at in AREA.positions() {
+            let painted = is_marker(at) || (at.x > 0 && is_marker(Position::new(at.x - 1, at.y)));
+            let target = matches!(hit(&screen, at), Some(HitTarget::TreeMarker(_)));
+            assert_eq!(target, painted, "{at:?}");
         }
     }
 

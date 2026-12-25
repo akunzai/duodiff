@@ -190,7 +190,9 @@ no `--mouse` flag; turn it on in the Config screen instead).
 
 | Action | Description |
 | --- | --- |
-| **Left Click** | Select the clicked row, or press the button under the pointer: a key hint in the footer, a confirm dialog's choice, `[x]`, or a top bar link. |
+| **Left Click** | Select the clicked row, or press the button under the pointer: a key hint in the footer (which offers what the selected row can do), a confirm dialog's choice, `[x]`, or a top bar link. |
+| **Left Click on `▸` / `▾`** | Expand or collapse that directory. |
+| **Left Click on a change block** | Make it the block `[` / `]` stage, in File Diff or the inline File Diff panel. `N` / `P` move on from it. |
 | **Hover** | The button under the pointer is highlighted like a selected row. |
 | **Right Click** | Select the pointed row (Directory Tree) and open the Command Palette. |
 | **Double Click** | Open diff view for files, or expand/collapse directory folders. |
