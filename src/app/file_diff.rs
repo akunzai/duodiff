@@ -348,6 +348,12 @@ impl FileDiffState {
             .map_or(self.scroll, |row| self.index.start(row))
     }
 
+    /// The line the cursor is painted on, counted from the top one shown; a
+    /// hunk that starts above it is marked there.
+    pub(crate) fn cursor_line(&self) -> usize {
+        self.cursor().saturating_sub(self.scroll)
+    }
+
     /// Stage the change hunk under the cursor in `direction`, then park the
     /// cursor on the next change block. Returns whether a buffer changed; an
     /// error when no change block is under the cursor.
@@ -572,6 +578,21 @@ impl FileDiffState {
         }
     }
 
+    /// Put the cursor on the change hunk painted `line` lines below the top of
+    /// the panes, without scrolling, so `[`/`]` stage it and `N`/`P` move on
+    /// from it, and return its first row. A line outside every hunk changes
+    /// nothing.
+    pub(crate) fn select_hunk_at(&mut self, line: usize) -> Option<usize> {
+        let physical = self.scroll + line;
+        if physical >= self.index.physical_rows() {
+            return None;
+        }
+        let row = self.index.row_at(physical);
+        let hunk = self.index.hunks().iter().find(|hunk| hunk.contains(&row))?;
+        self.nav_row = Some(hunk.start);
+        self.nav_row
+    }
+
     /// Set the vertical scroll offset directly, for tests to seed a position.
     #[cfg(test)]
     pub(crate) fn set_scroll(&mut self, scroll: usize) {
@@ -654,6 +675,35 @@ mod tests {
         diff.set_scroll(3);
         diff.page_up();
         assert_eq!(diff.scroll(), 0);
+    }
+
+    /// The clicked line counts wrapped rows and what is scrolled off the top.
+    #[test]
+    fn select_hunk_at_finds_the_hunk_painted_there() {
+        let mut diff = FileDiffState::default();
+        diff.set_wrap(true);
+        diff.set_text_frame(4, 10);
+        // Painted on lines 0-2, 3, 4-6, 7, 8, 9, 10.
+        diff.set_rows(vec![
+            equal_row(&"x".repeat(30)),
+            deleted_row("one"),
+            equal_row(&"y".repeat(30)),
+            deleted_row("two"),
+            equal_row("z"),
+            equal_row("z"),
+            equal_row("z"),
+        ]);
+        diff.set_scroll(2);
+
+        diff.select_hunk_at(5);
+        assert_eq!(diff.active_hunk_rows(), Some(3..4));
+        diff.select_hunk_at(1);
+        assert_eq!(diff.active_hunk_rows(), Some(1..2));
+        for outside in [0, 3, 99] {
+            diff.select_hunk_at(outside);
+            assert_eq!(diff.active_hunk_rows(), Some(1..2), "line {outside}");
+        }
+        assert_eq!(diff.scroll(), 2, "nothing scrolled");
     }
 
     #[test]

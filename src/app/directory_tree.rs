@@ -127,7 +127,7 @@ pub struct DirectoryTreeState {
     scroll_offset: usize,
     /// Content rows the last frame showed, set by [`crate::view::prepare_frame`].
     visible_height: usize,
-    last_click_idx: Option<usize>,
+    last_click: Option<(usize, bool)>,
     last_click_time: Option<std::time::Instant>,
 }
 
@@ -500,21 +500,29 @@ impl DirectoryTreeState {
     }
 
     /// Record a tree click at `idx` for double-click detection ([`super::DOUBLE_CLICK`] window).
-    /// Returns `true` if this click is a double-click on the same index.
-    pub(crate) fn note_click(&mut self, idx: usize) -> bool {
+    /// Returns `true` if this click is a double-click on the same place: the
+    /// row at `idx`, or its disclosure marker.
+    pub(crate) fn note_click(&mut self, idx: usize, on_marker: bool) -> bool {
         let now = std::time::Instant::now();
-        let is_double_click = Some(idx) == self.last_click_idx
+        let is_double_click = Some((idx, on_marker)) == self.last_click
             && self
                 .last_click_time
                 .is_some_and(|t| now.duration_since(t) < super::DOUBLE_CLICK);
         if is_double_click {
-            self.last_click_idx = None;
+            self.last_click = None;
             self.last_click_time = None;
         } else {
-            self.last_click_idx = Some(idx);
+            self.last_click = Some((idx, on_marker));
             self.last_click_time = Some(now);
         }
         is_double_click
+    }
+
+    /// Let the next click stand alone, for tests that do not wait out the
+    /// double-click window.
+    #[cfg(test)]
+    pub(crate) fn forget_click(&mut self) {
+        self.last_click = None;
     }
 
     /// Rebuild `rows` from the tree through the expand state, or through the

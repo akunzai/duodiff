@@ -191,6 +191,18 @@ impl Keymap {
         self.customized.contains(&command)
     }
 
+    /// The first of [`Keymap::hint`]'s keys, where there is no room for all.
+    pub fn first_key(&self, command: Command) -> Option<String> {
+        self.tables()
+            .into_iter()
+            .flatten()
+            .find(|binding| binding.command == command)?
+            .chords
+            .iter()
+            .find(|chord| chord.shown)
+            .map(format_chord)
+    }
+
     /// [`Keymap::hint`], `None` when `command` has no key — only possible once
     /// the `[keys]` config slice can unbind a Command — so callers can fall
     /// back to prose naming the Command Palette instead of a key (Issue #339).

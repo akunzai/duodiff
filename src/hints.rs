@@ -47,6 +47,13 @@ impl<'a> HintLine<'a> {
         self.parts.push((span.into(), Some(hint)));
     }
 
+    fn width(&self) -> usize {
+        self.parts
+            .iter()
+            .map(|(span, _)| crate::wrap::display_width(&span.content))
+            .sum()
+    }
+
     /// The hint painted `column` columns into the line.
     pub fn at(&self, column: u16) -> Option<Hint> {
         let mut end = 0;
@@ -69,7 +76,7 @@ impl<'a> HintLine<'a> {
     ) {
         let bound = items
             .iter()
-            .filter_map(|(command, label)| Some((*command, keymap.key_phrase(*command)?, *label)));
+            .filter_map(|(command, label)| Some((*command, keymap.first_key(*command)?, *label)));
         for (i, (command, key, label)) in bound.enumerate() {
             if i > 0 {
                 self.text("  ·  ");
@@ -188,31 +195,41 @@ pub fn footer_row<'a>(row: &FooterRow<'a>, view: &FooterView<'a>, width: usize) 
             );
         }
         FooterRow::Palette {
-            change_keys,
+            actions,
             right_click,
         } => {
-            if *change_keys {
-                line.commands(
-                    view.keymap,
-                    &[
-                        (Command::NextChange, "Next"),
-                        (Command::PrevChange, "Prev"),
-                        (Command::StageRightToLeft, "Hunk←"),
-                        (Command::StageLeftToRight, "Hunk→"),
-                    ],
-                    theme.accent,
-                );
+            // What does not fit goes in this order: naming right-click, the
+            // palette's second key, then actions from the right. The palette
+            // stays, since it lists them all.
+            let build = |actions: &[_], both_keys: bool, right_click: bool| {
+                let mut line = HintLine::default();
+                line.commands(view.keymap, actions, theme.accent);
                 if !line.parts.is_empty() {
                     line.text("  ·  ");
                 }
+                let key = Style::default().fg(theme.accent).bold();
+                line.hint(Span::styled(" ; ", key), Hint::OpenPalette);
+                if both_keys {
+                    line.hint("or", Hint::OpenPalette);
+                    line.hint(Span::styled(" Ctrl+p ", key), Hint::OpenPalette);
+                }
+                line.hint("Command Palette", Hint::OpenPalette);
+                if right_click {
+                    line.text("  ·  right-click anywhere");
+                }
+                line
+            };
+            line = build(actions, true, *right_click);
+            if line.width() > width {
+                line = build(actions, true, false);
             }
-            let key = Style::default().fg(theme.accent).bold();
-            line.hint(Span::styled(" ; ", key), Hint::OpenPalette);
-            line.hint("or", Hint::OpenPalette);
-            line.hint(Span::styled(" Ctrl+p ", key), Hint::OpenPalette);
-            line.hint("Command Palette", Hint::OpenPalette);
-            if *right_click {
-                line.text("  ·  right-click anywhere");
+            let mut shown = actions.len();
+            while line.width() > width {
+                line = build(&actions[..shown], false, false);
+                if shown == 0 {
+                    break;
+                }
+                shown -= 1;
             }
         }
         FooterRow::Toast { .. }
@@ -256,4 +273,40 @@ pub fn exclusion_editor(editing: bool, theme: Theme) -> HintLine<'static> {
         line.hint(*label, *hint);
     }
     line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A narrow footer gives up right-click, then the palette's second key,
+    /// then actions from the right, but never the palette itself.
+    #[test]
+    fn the_palette_row_drops_what_does_not_fit_from_the_right() {
+        let keymap = crate::keymap::Keymap::default();
+        let view = FooterView {
+            rows: Vec::new(),
+            theme: Theme::DARK,
+            install_method: &crate::upgrade::InstallMethod::Standalone,
+            keymap: &keymap,
+        };
+        let row = FooterRow::Palette {
+            actions: vec![(Command::BuiltinDiff, "Diff"), (Command::Filter, "Filter")],
+            right_click: true,
+        };
+        let actions = " Enter Diff  ·   / Filter  ·  ";
+        for (width, expected) in [
+            (
+                100,
+                format!("{actions} ; or Ctrl+p Command Palette  ·  right-click anywhere"),
+            ),
+            (60, format!("{actions} ; or Ctrl+p Command Palette")),
+            (50, format!("{actions} ; Command Palette")),
+            (40, " Enter Diff  ·   ; Command Palette".to_string()),
+            (20, " ; Command Palette".to_string()),
+        ] {
+            let line = Line::from(footer_row(&row, &view, width));
+            assert_eq!(line.to_string(), expected, "at width {width}");
+        }
+    }
 }

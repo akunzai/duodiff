@@ -199,7 +199,7 @@ mod tests {
         let method = crate::upgrade::InstallMethod::Standalone;
         let view = FooterView {
             rows: vec![FooterRow::Palette {
-                change_keys: false,
+                actions: Vec::new(),
                 right_click: false,
             }],
             theme: Theme::DARK,

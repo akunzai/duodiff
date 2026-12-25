@@ -4,6 +4,7 @@ use crate::app::{self, App};
 use crate::event::AppEvent;
 use crate::hints::Hint;
 use crate::keymap::{Gesture, KeyAction};
+use crate::side::Side;
 use crossterm::event::{KeyCode, KeyEvent, MouseEvent, MouseEventKind};
 use ratatui::Terminal;
 
@@ -365,9 +366,27 @@ fn click_surface(app: &App) -> impl PartialEq {
     )
 }
 
-/// Handle a mouse event. A left click that changes what is clickable swallows
-/// the next one if it follows at once: that is the rest of a double-click, not
-/// aimed at what just appeared.
+/// What `mouse` points at on the screen as it stands now.
+fn target_under<B: ratatui::backend::Backend>(
+    mouse: MouseEvent,
+    app: &App,
+    terminal: &Terminal<B>,
+) -> Option<crate::layout::HitTarget> {
+    let size = terminal.size().ok()?;
+    let area = ratatui::prelude::Rect::new(0, 0, size.width, size.height);
+    let mut screen = crate::view::assemble(app);
+    // A right click targets the screen beneath the palette, so the
+    // inventory it reopens is built for the pointed row (Issue #239).
+    if mouse.kind == MouseEventKind::Down(crossterm::event::MouseButton::Right) {
+        screen.palette = None;
+    }
+    crate::layout::hit_test(&screen, area, mouse.column, mouse.row)
+}
+
+/// Handle a mouse event. A left click that puts something else under the
+/// pointer, or changes what a click there means, swallows the next one if it
+/// follows at once: that is the rest of a double-click, not aimed at what just
+/// appeared.
 pub async fn handle_mouse_with_commands<B: ratatui::backend::Backend>(
     mouse: MouseEvent,
     app: &mut App,
@@ -384,9 +403,9 @@ where
     if app.click_guarded() {
         return Ok(());
     }
-    let before = click_surface(app);
+    let before = (click_surface(app), target_under(mouse, app, terminal));
     dispatch_mouse(mouse, app, terminal, commands).await?;
-    if click_surface(app) != before {
+    if (click_surface(app), target_under(mouse, app, terminal)) != before {
         app.guard_clicks();
     }
     Ok(())
@@ -411,20 +430,7 @@ where
     ) {
         return Ok(());
     }
-    let Ok(size) = terminal.size() else {
-        return Ok(());
-    };
-    let area = ratatui::prelude::Rect::new(0, 0, size.width, size.height);
-    let right_click = mouse.kind == MouseEventKind::Down(crossterm::event::MouseButton::Right);
-    let hit = {
-        let mut screen = crate::view::assemble(app);
-        // A right click targets the screen beneath the palette, so the
-        // inventory it reopens is built for the pointed row (Issue #239).
-        if right_click {
-            screen.palette = None;
-        }
-        crate::layout::hit_test(&screen, area, mouse.column, mouse.row)
-    };
+    let hit = target_under(mouse, app, terminal);
 
     if hit == Some(HitTarget::Loading) {
         return Ok(());
@@ -501,10 +507,37 @@ where
                 run_command(crate::commands::Command::Back, app, terminal, commands)?;
             }
             Some(HitTarget::InlinePanel) => app.focus_inline_panel(),
+            // One click picks the change block; a double-click takes the side
+            // it lands on, staging that block over the other side.
+            Some(HitTarget::DiffLine(side, line)) => {
+                if app.view_mode() == app::ViewMode::DirectoryTree {
+                    app.focus_inline_panel();
+                }
+                if let Some(hunk) = app.diff_mut().select_hunk_at(line) {
+                    if app.note_hunk_click(side, hunk) {
+                        let command = match side {
+                            Side::Left => crate::commands::Command::StageLeftToRight,
+                            Side::Right => crate::commands::Command::StageRightToLeft,
+                        };
+                        run_command(command, app, terminal, commands)?;
+                        // Another block may be under the pointer now.
+                        app.guard_clicks();
+                    }
+                }
+            }
+            // The second click of a double-click would only undo the first.
+            Some(HitTarget::TreeMarker(idx)) => {
+                app.leave_inline_panel();
+                if app.directory_tree_mut().select_row_at(idx)
+                    && !app.directory_tree_mut().note_click(idx, true)
+                {
+                    toggle_selected_directory(app, terminal, commands)?;
+                }
+            }
             Some(HitTarget::TreeRow(idx)) => {
                 app.leave_inline_panel();
                 if app.directory_tree_mut().select_row_at(idx)
-                    && app.directory_tree_mut().note_click(idx)
+                    && app.directory_tree_mut().note_click(idx, false)
                 {
                     let row = app.selected_row().unwrap();
                     let command = if !row.is_dir() {
@@ -545,7 +578,7 @@ where
             // Select the pointed row first so the inventory is built for it,
             // then open the palette regardless of whether the click landed on
             // a row at all (Issue #239).
-            if let Some(HitTarget::TreeRow(idx)) = hit {
+            if let Some(HitTarget::TreeRow(idx) | HitTarget::TreeMarker(idx)) = hit {
                 app.directory_tree_mut().select_row_at(idx);
             }
             app.open_palette();
@@ -560,14 +593,11 @@ where
                 }
                 return Ok(());
             }
+            let over_panel = matches!(hit, Some(HitTarget::InlinePanel | HitTarget::DiffLine(..)));
             match (app.view_mode(), down) {
                 // The wheel scrolls what it is over, focused or not.
-                (app::ViewMode::DirectoryTree, true) if hit == Some(HitTarget::InlinePanel) => {
-                    app.diff_mut().scroll_down()
-                }
-                (app::ViewMode::DirectoryTree, false) if hit == Some(HitTarget::InlinePanel) => {
-                    app.diff_mut().scroll_up()
-                }
+                (app::ViewMode::DirectoryTree, true) if over_panel => app.diff_mut().scroll_down(),
+                (app::ViewMode::DirectoryTree, false) if over_panel => app.diff_mut().scroll_up(),
                 (app::ViewMode::DirectoryTree, true) => app.directory_tree_mut().select_next(),
                 (app::ViewMode::DirectoryTree, false) => app.directory_tree_mut().select_prev(),
                 (app::ViewMode::FileDiff, true) => app.diff_mut().scroll_down(),
@@ -1941,6 +1971,183 @@ mod tests {
         assert_eq!(app.settings().saved(), &saved, "no setting changed");
     }
 
+    /// A directory's marker toggles it on one click, and once on a
+    /// double-click; a click on its name still only selects it.
+    #[tokio::test]
+    async fn clicking_a_disclosure_marker_toggles_its_directory() {
+        let mut app = App::new("/left".into(), "/right".into());
+        app.set_root_node(crate::test_support::nested_tree());
+        let (mut terminal, mut commands) = click_fixture();
+        let listed = |app: &App| crate::test_support::listed_paths(app.directory_tree());
+        let all = listed(&app);
+
+        let marker = find_text("▾ ", &mut app, &mut terminal);
+        let beside = ratatui::layout::Position::new(marker.x + 2, marker.y);
+        press_at(beside, &mut app, &mut terminal, &mut commands).await;
+        assert_eq!(listed(&app), all);
+
+        double_click_text("▾ ", &mut app, &mut terminal, &mut commands).await;
+        let collapsed = listed(&app);
+        assert!(collapsed.len() < all.len(), "{collapsed:?}");
+        app.directory_tree_mut().forget_click();
+        press_at(marker, &mut app, &mut terminal, &mut commands).await;
+        assert_eq!(listed(&app), all);
+    }
+
+    /// The footer offers what the selected row can do, and runs it.
+    #[tokio::test]
+    async fn the_tree_footer_offers_what_the_selected_row_can_do() {
+        let mut app = App::new("/left".into(), "/right".into());
+        app.set_root_node(crate::test_support::nested_tree());
+        let (mut terminal, mut commands) = click_fixture();
+        let offered = |app: &App| -> Vec<&str> {
+            crate::view::tree_footer_rows(app)
+                .into_iter()
+                .find_map(|row| match row {
+                    crate::view::FooterRow::Palette { actions, .. } => {
+                        Some(actions.into_iter().map(|(_, label)| label).collect())
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let dir = app
+            .directory_tree()
+            .rows()
+            .iter()
+            .position(|row| row.is_dir() && row.is_expanded && row.depth > 0)
+            .unwrap();
+        app.directory_tree_mut().select_row_at(dir);
+        assert!(offered(&app).contains(&"Collapse"), "{:?}", offered(&app));
+        assert!(!offered(&app).contains(&"Diff"));
+
+        double_click_text("Collapse", &mut app, &mut terminal, &mut commands).await;
+        assert!(offered(&app).contains(&"Expand"), "collapsed once");
+
+        let mut app = App::new("/left".into(), "/right".into());
+        app.directory_tree_mut()
+            .set_flat_rows(vec![crate::app::FlatRow {
+                left: Some(crate::test_support::file_info(false)),
+                right: None,
+                state: crate::diff::DiffState::LeftOnly,
+                ..crate::test_support::flat_row("a.txt")
+            }]);
+        app.apply_filter();
+        assert_eq!(offered(&app), ["Diff", "Copy→", "Filter"]);
+        click_text("Filter", &mut app, &mut terminal, &mut commands).await;
+        assert!(app.directory_tree().active());
+        assert!(offered(&app).is_empty(), "these keys are typed now");
+    }
+
+    /// Clicking a change block, on the Screen or in the Inline panel, makes it
+    /// the one that is staged; a click between blocks leaves it as it was.
+    #[tokio::test]
+    async fn double_clicking_a_change_block_stages_the_side_clicked() {
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        std::fs::write(left.path().join("a.txt"), "L1\nsame\nL2\n").unwrap();
+        std::fs::write(right.path().join("a.txt"), "R1\nsame\nR2\n").unwrap();
+        for inline in [false, true] {
+            for (text, side, staged) in [
+                ("L2", Side::Right, ["R1", "same", "L2"]),
+                ("R2", Side::Left, ["L1", "same", "R2"]),
+            ] {
+                let mut app = App::new(left.path().into(), right.path().into());
+                app.directory_tree_mut()
+                    .set_flat_rows(vec![crate::app::FlatRow {
+                        state: crate::diff::DiffState::DifferentSameTime,
+                        left: Some(crate::test_support::file_info(false)),
+                        right: Some(crate::test_support::file_info(false)),
+                        ..crate::test_support::flat_row("a.txt")
+                    }]);
+                app.apply_filter();
+                let (mut terminal, mut commands) = click_fixture();
+                if inline {
+                    app.toggle_inline_file_diff();
+                    app.prepare_tree_viewport(20, true);
+                    app.sync_inline_file_diff();
+                } else {
+                    run_command(
+                        crate::commands::Command::BuiltinDiff,
+                        &mut app,
+                        &mut terminal,
+                        &mut commands,
+                    )
+                    .unwrap();
+                }
+                app.finish_file_diff_load();
+
+                click_text(text, &mut app, &mut terminal, &mut commands).await;
+                assert!(!app.diff().is_dirty(), "one click only picks");
+                assert_eq!(app.diff().cursor_line(), 2, "the cursor follows");
+                app.lift_click_guard();
+                click_text(text, &mut app, &mut terminal, &mut commands).await;
+                assert_eq!(
+                    app.diff().buffer(side).lines,
+                    staged,
+                    "inline: {inline}, {text}"
+                );
+                assert!(app.confirm_modal().is_none(), "nothing is saved yet");
+            }
+        }
+
+        // Two blocks clicked in quick succession are two picks.
+        let mut app = App::new(left.path().into(), right.path().into());
+        assert!(!app.note_hunk_click(Side::Left, 0));
+        assert!(!app.note_hunk_click(Side::Left, 2));
+        assert!(!app.note_hunk_click(Side::Right, 2));
+        assert!(app.note_hunk_click(Side::Right, 2));
+        assert!(!app.note_hunk_click(Side::Right, 2), "a third starts over");
+    }
+
+    #[tokio::test]
+    async fn clicking_a_change_block_makes_it_the_one_staged() {
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        std::fs::write(left.path().join("a.txt"), "L1\nsame\nL2\n").unwrap();
+        std::fs::write(right.path().join("a.txt"), "R1\nsame\nR2\n").unwrap();
+        for inline in [false, true] {
+            let mut app = App::new(left.path().into(), right.path().into());
+            app.directory_tree_mut()
+                .set_flat_rows(vec![crate::app::FlatRow {
+                    state: crate::diff::DiffState::DifferentSameTime,
+                    left: Some(crate::test_support::file_info(false)),
+                    right: Some(crate::test_support::file_info(false)),
+                    ..crate::test_support::flat_row("a.txt")
+                }]);
+            app.apply_filter();
+            let (mut terminal, mut commands) = click_fixture();
+            if inline {
+                app.toggle_inline_file_diff();
+                app.prepare_tree_viewport(20, true);
+                app.sync_inline_file_diff();
+            } else {
+                run_command(
+                    crate::commands::Command::BuiltinDiff,
+                    &mut app,
+                    &mut terminal,
+                    &mut commands,
+                )
+                .unwrap();
+            }
+            app.finish_file_diff_load();
+
+            click_text("R2", &mut app, &mut terminal, &mut commands).await;
+            assert_eq!(app.inline_panel_focused(), inline);
+            click_text("same", &mut app, &mut terminal, &mut commands).await;
+            click_text("Hunk→", &mut app, &mut terminal, &mut commands).await;
+            assert_eq!(
+                app.diff().buffer(crate::side::Side::Right).lines,
+                ["R1", "same", "L2"],
+                "inline: {inline}"
+            );
+
+            let save = if inline { "s Save" } else { "s save" };
+            click_text(save, &mut app, &mut terminal, &mut commands).await;
+            assert!(app.confirm_modal().is_some(), "inline: {inline}");
+        }
+    }
+
     /// File Diff's footer stages, undoes, and leaves through the same gate
     /// as the keys it names.
     #[tokio::test]
@@ -2026,7 +2233,7 @@ mod tests {
         let footer = area.height - 1;
         assert_eq!(
             reversed_at(6, footer, &mut app, &mut terminal, &mut commands).await,
-            " ; or Ctrl+p Command Palette"
+            " Enter Diff"
         );
         assert_eq!(
             reversed_at(3, 2, &mut app, &mut terminal, &mut commands).await,

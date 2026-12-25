@@ -44,9 +44,9 @@ enum DiffLineHighlight {
     None,
     /// Any row that belongs to a differing (mergeable) hunk.
     ChangeHunk,
-    /// The hunk under the current scroll position (target for `[` / `]`).
+    /// The hunk under the cursor (target for `[` / `]`).
     ActiveHunk,
-    /// The physical row at `diff_scroll`.
+    /// The physical row the cursor is on.
     Cursor,
 }
 
@@ -260,7 +260,7 @@ pub(crate) fn pane_lines(view: &DiffView<'_>, pane_inner: usize) -> Pair<Vec<Lin
     let mut physical: Pair<Vec<DiffDisplayCell>> = Pair::default();
 
     // Counted from the first row lent, whose first `view.skip` wrapped rows
-    // are scrolled off; the cursor sits on the first one painted.
+    // are scrolled off.
     let mut physical_row = 0usize;
     for (offset, diff_row) in view.rows.iter().enumerate() {
         let logical_row = view.first_row + offset;
@@ -307,7 +307,7 @@ pub(crate) fn pane_lines(view: &DiffView<'_>, pane_inner: usize) -> Pair<Vec<Lin
             let highlight = diff_line_highlight(
                 in_change_hunk,
                 in_active_hunk,
-                physical_row + i == view.skip,
+                physical_row + i == view.skip + view.cursor_line,
             );
             let continuation = i > 0;
             for side in Side::BOTH {
@@ -327,6 +327,7 @@ pub(crate) fn pane_lines(view: &DiffView<'_>, pane_inner: usize) -> Pair<Vec<Lin
                     *sources.side(side),
                     diff_marker_for_side(diff_row, side),
                     continuation,
+                    in_active_hunk,
                 );
                 cell.highlight = highlight;
                 physical.side_mut(side).push(cell);
@@ -564,25 +565,28 @@ fn diff_marker_for_side(row: &DiffRow, side: Side) -> DiffMarker {
     }
 }
 
+/// Marks every line of the active change hunk in the gutter, so it can be told
+/// apart without colour. Not `▶`, which some terminals draw as an emoji.
+const ACTIVE_HUNK_MARK: char = '►';
+
 /// Render the gutter prefix for one physical row. `source_line` is 0-based.
 fn format_diff_gutter(
     gutter: DiffGutter,
     source_line: Option<usize>,
     marker: DiffMarker,
     continuation: bool,
+    active: bool,
 ) -> String {
+    let mark = if continuation { ' ' } else { marker.as_char() };
+    let active = if active { ACTIVE_HUNK_MARK } else { ' ' };
     if !gutter.show_numbers {
-        if continuation {
-            return "  ".to_string();
-        }
-        return format!("{} ", marker.as_char());
+        return format!("{mark}{active}");
     }
     let number = match (continuation, source_line) {
         (true, _) | (_, None) => " ".repeat(gutter.number_width),
         (_, Some(idx)) => format!("{:>width$}", idx + 1, width = gutter.number_width),
     };
-    let mark = if continuation { ' ' } else { marker.as_char() };
-    format!("{number} {mark} │ ")
+    format!("{number} {mark}{active}│ ")
 }
 
 /// True when a row is a side-by-side replacement (delete on left, insert on right).
@@ -694,6 +698,7 @@ mod tests {
                 loading: false,
                 rows: &self.rows[window.clone()],
                 first_row: window.start,
+                cursor_line: 0,
                 skip,
                 hunks: &self.hunks,
                 wrap,
@@ -771,6 +776,7 @@ mod tests {
             loading: false,
             rows: &rows,
             first_row: 0,
+            cursor_line: 0,
             skip: 0,
             hunks: &hunks,
             wrap: false,
@@ -1360,6 +1366,7 @@ mod tests {
             loading: false,
             rows: &rows,
             first_row: 0,
+            cursor_line: 0,
             skip: 0,
             hunks: &hunks,
             wrap: false,
@@ -1618,12 +1625,12 @@ mod tests {
         let right: Vec<String> = lines.right.iter().map(text).collect();
         assert_eq!(
             left,
-            ["1   │ keep", "2 - │ old"],
+            ["1   │ keep", "2 -►│ old"],
             "context, then the delete"
         );
         assert_eq!(
             right,
-            ["1   │ keep", "2 + │ new"],
+            ["1   │ keep", "2 +►│ new"],
             "context, then the insert"
         );
     }
@@ -1822,7 +1829,7 @@ mod tests {
         );
         let old_row = buffer_row_string(buffer, y);
         assert!(
-            old_row.contains("- old"),
+            old_row.contains("-►old"),
             "narrow pane hides the number/separator and keeps the marker: {old_row}"
         );
     }
@@ -1996,7 +2003,7 @@ mod tests {
 
         let buffer_string = format!("{:?}", terminal.backend().buffer());
         assert!(
-            buffer_string.contains("Rgb(48, 48, 88)"),
+            buffer_string.contains("Rgb(64, 64, 128)"),
             "Active mergeable hunk should use emphasized background: {}",
             buffer_string
         );
@@ -2091,7 +2098,7 @@ mod tests {
             buffer_string
         );
         assert!(
-            !buffer_string.contains("Rgb(48, 48, 88)"),
+            !buffer_string.contains("Rgb(64, 64, 128)"),
             "Light theme must not fall back to the dark-theme active-hunk background: {}",
             buffer_string
         );
@@ -2148,15 +2155,15 @@ mod tests {
     fn test_format_diff_gutter_markers_and_blank_empty_side() {
         let g = diff_gutter(42, 40);
         assert_eq!(
-            format_diff_gutter(g, Some(41), DiffMarker::Delete, false),
+            format_diff_gutter(g, Some(41), DiffMarker::Delete, false, false),
             "42 - │ "
         );
         assert_eq!(
-            format_diff_gutter(g, Some(42), DiffMarker::Blank, false),
+            format_diff_gutter(g, Some(42), DiffMarker::Blank, false, false),
             "43   │ "
         );
         assert_eq!(
-            format_diff_gutter(g, None, DiffMarker::Insert, false),
+            format_diff_gutter(g, None, DiffMarker::Insert, false, false),
             "   + │ "
         );
     }
@@ -2165,11 +2172,11 @@ mod tests {
     fn test_format_diff_gutter_gap_and_wrapped_continuation() {
         let g = diff_gutter(42, 40);
         assert_eq!(
-            format_diff_gutter(g, None, DiffMarker::Gap, false),
+            format_diff_gutter(g, None, DiffMarker::Gap, false, false),
             "   … │ "
         );
         assert_eq!(
-            format_diff_gutter(g, Some(41), DiffMarker::Delete, true),
+            format_diff_gutter(g, Some(41), DiffMarker::Delete, true, false),
             "     │ "
         );
     }
@@ -2179,14 +2186,17 @@ mod tests {
         let g = diff_gutter(1000, 16);
         assert!(!g.show_numbers);
         assert_eq!(
-            format_diff_gutter(g, Some(0), DiffMarker::Delete, false),
+            format_diff_gutter(g, Some(0), DiffMarker::Delete, false, false),
             "- "
         );
         assert_eq!(
-            format_diff_gutter(g, Some(0), DiffMarker::Delete, true),
+            format_diff_gutter(g, Some(0), DiffMarker::Delete, true, false),
             "  "
         );
-        assert_eq!(format_diff_gutter(g, None, DiffMarker::Gap, false), "… ");
+        assert_eq!(
+            format_diff_gutter(g, None, DiffMarker::Gap, false, false),
+            "… "
+        );
     }
 
     #[test]
@@ -2245,11 +2255,11 @@ mod tests {
         assert_eq!(left.number_width, 1);
         assert_eq!(right.number_width, 4);
         assert_eq!(
-            format_diff_gutter(left, Some(8), DiffMarker::Blank, false),
+            format_diff_gutter(left, Some(8), DiffMarker::Blank, false, false),
             "9   │ "
         );
         assert_eq!(
-            format_diff_gutter(right, Some(999), DiffMarker::Blank, false),
+            format_diff_gutter(right, Some(999), DiffMarker::Blank, false, false),
             "1000   │ "
         );
         assert_eq!(crate::diff_view::diff_text_width(40, 9, 1000), 31);

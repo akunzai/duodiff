@@ -259,7 +259,7 @@ pub fn draw_tree_content(f: &mut Frame, view: &TreeView<'_>, layout: &TreeLayout
             let indent = if is_filter_active {
                 String::new()
             } else {
-                "  ".repeat(row.depth)
+                " ".repeat(row.depth * crate::layout::TREE_INDENT)
             };
 
             // Left item
@@ -736,7 +736,7 @@ mod tests {
 
         let footer_view = FooterView {
             rows: vec![FooterRow::Palette {
-                change_keys: false,
+                actions: Vec::new(),
                 right_click: true,
             }],
             theme: Theme::DARK,
@@ -879,7 +879,7 @@ mod tests {
         };
         let footer_view = FooterView {
             rows: vec![FooterRow::Palette {
-                change_keys: false,
+                actions: Vec::new(),
                 right_click: true,
             }],
             theme: Theme::DARK,
@@ -1267,7 +1267,7 @@ mod tests {
             rows: vec![
                 FooterRow::Detail((&flat).into()),
                 FooterRow::Palette {
-                    change_keys: false,
+                    actions: Vec::new(),
                     right_click: true,
                 },
             ],
@@ -1328,7 +1328,7 @@ mod tests {
             rows: vec![
                 FooterRow::Detail((&flat).into()),
                 FooterRow::Palette {
-                    change_keys: false,
+                    actions: Vec::new(),
                     right_click: true,
                 },
             ],
@@ -1391,7 +1391,7 @@ mod tests {
             rows: vec![
                 FooterRow::Detail((&flat).into()),
                 FooterRow::Palette {
-                    change_keys: false,
+                    actions: Vec::new(),
                     right_click: true,
                 },
             ],

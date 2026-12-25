@@ -97,7 +97,7 @@ Opening a file from Directory Tree loads and computes its diff in the background
 
 This view displays a line-by-line comparison of two text files. It opens from the Directory Tree, or directly when `duodiff` is started on two files; a pane whose side cannot be written (`/dev/null`, a pipe, or a file without write permission) is titled `read-only`, and staging, saving, or copying into it is refused.
 
-Each pane has a gutter with **1-based source line numbers** and a colour-independent marker: blank for unchanged context, `-` for a deletion, `+` for an insertion, and `…` for a range omitted in collapsed view. Wrapped continuation rows leave the number and marker blank; in no-wrap mode the gutter stays fixed while only the text scrolls. On a very narrow pane the numbers hide but the `+`/`-` marker remains.
+Each pane has a gutter with **1-based source line numbers** and a colour-independent marker: blank for unchanged context, `-` for a deletion, `+` for an insertion, and `…` for a range omitted in collapsed view. Wrapped continuation rows leave the number and marker blank; in no-wrap mode the gutter stays fixed while only the text scrolls. `►` after the marker shows the active change block, the one `[` and `]` stage. On a very narrow pane the numbers hide but the markers remain.
 
 The built-in viewer only accepts UTF-8 text files up to **10 MiB** per side. Binary, non-UTF-8, or oversized files show an error toast — use the external diff tool (`D`) instead.
 
@@ -190,7 +190,10 @@ no `--mouse` flag; turn it on in the Config screen instead).
 
 | Action | Description |
 | --- | --- |
-| **Left Click** | Select the clicked row, or press the button under the pointer: a key hint in the footer, a confirm dialog's choice, `[x]`, or a top bar link. |
+| **Left Click** | Select the clicked row, or press the button under the pointer: a key hint in the footer (which offers what the selected row can do), a confirm dialog's choice, `[x]`, or a top bar link. |
+| **Left Click on `▸` / `▾`** | Expand or collapse that directory. |
+| **Left Click on a change block** | Make it the active block, marked `►`, that `[` / `]` stage, in File Diff or the inline File Diff panel. `N` / `P` move on from it. |
+| **Double Click on a change block** | Take the side you click: stage that side's version of the block over the other side. Like `[` / `]`, it writes nothing until you save, and `u` undoes it. |
 | **Hover** | The button under the pointer is highlighted like a selected row. |
 | **Right Click** | Select the pointed row (Directory Tree) and open the Command Palette. |
 | **Double Click** | Open diff view for files, or expand/collapse directory folders. |

@@ -81,7 +81,7 @@ impl Theme {
         info: Color::Blue,
         emphasis: Color::White,
         hunk_bg: Color::Rgb(32, 32, 48),
-        active_hunk_bg: Color::Rgb(48, 48, 88),
+        active_hunk_bg: Color::Rgb(64, 64, 128),
         cursor_bg: Color::Rgb(64, 64, 64),
     };
 
@@ -144,7 +144,7 @@ mod tests {
         assert_eq!(Theme::DARK.selection_bg, Color::DarkGray);
         assert_eq!(Theme::DARK.selection_fg, Color::White);
         assert_eq!(Theme::DARK.hunk_bg, Color::Rgb(32, 32, 48));
-        assert_eq!(Theme::DARK.active_hunk_bg, Color::Rgb(48, 48, 88));
+        assert_eq!(Theme::DARK.active_hunk_bg, Color::Rgb(64, 64, 128));
         assert_eq!(Theme::DARK.cursor_bg, Color::Rgb(64, 64, 64));
     }
 
