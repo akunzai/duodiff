@@ -2174,6 +2174,58 @@ mod tests {
         assert!(app.confirm_modal().is_none(), "a later key answers");
     }
 
+    /// Each overlay answers its own keys, and none reach the Screen below.
+    #[tokio::test]
+    async fn an_open_overlay_takes_every_key() {
+        async fn press(
+            codes: &[KeyCode],
+            app: &mut App,
+            terminal: &mut Terminal<ratatui::backend::TestBackend>,
+            commands: &mut crate::commands::Commands,
+        ) {
+            for code in codes {
+                let key = KeyEvent::new(*code, crossterm::event::KeyModifiers::NONE);
+                handle_key_with_commands(key, app, terminal, commands)
+                    .await
+                    .unwrap();
+            }
+        }
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        let (mut app, mut terminal, mut commands) = staged_panel(left.path(), right.path());
+
+        app.open_palette();
+        let first = app.palette().selected_idx();
+        let keys = [KeyCode::Down, KeyCode::F(9)];
+        press(&keys, &mut app, &mut terminal, &mut commands).await;
+        assert!(app.palette().selected_idx() > first);
+        press(&[KeyCode::Up], &mut app, &mut terminal, &mut commands).await;
+        assert_eq!(app.palette().selected_idx(), first);
+        let keys = [KeyCode::Char('q'), KeyCode::Char('x'), KeyCode::Backspace];
+        press(&keys, &mut app, &mut terminal, &mut commands).await;
+        assert_eq!(app.palette().query(), "q");
+        assert_eq!(app.directory_tree().selected_idx(), 0);
+
+        // The question's first choice is Save, which Enter takes.
+        app.directory_tree_mut().select_row_at(1);
+        commands.sync_inline_file_diff(&mut app);
+        app.lift_key_guard();
+        press(&[KeyCode::Down], &mut app, &mut terminal, &mut commands).await;
+        assert_eq!(app.overlay(), Some(Overlay::Confirm));
+        press(&[KeyCode::Enter], &mut app, &mut terminal, &mut commands).await;
+        assert_eq!(app.overlay(), None);
+        let saved = std::fs::read_to_string(right.path().join("a.txt")).unwrap();
+        assert_eq!(saved, "same\nL\n");
+
+        app.open_config();
+        app.open_exclusion_editor();
+        let row = app.config().exclusion_editor().unwrap().selected_idx();
+        press(&[KeyCode::Down], &mut app, &mut terminal, &mut commands).await;
+        assert_eq!(app.overlay(), Some(Overlay::ExclusionEditor));
+        let now = app.config().exclusion_editor().unwrap().selected_idx();
+        assert_eq!(now, row + 1);
+    }
+
     /// Double-clicking a change block stages the side under the pointer over the
     /// other one, without saving; a single click only picks the block.
     #[tokio::test]
