@@ -157,8 +157,6 @@ where
     // Keys taken only in some states, so they stay bindable otherwise.
     match app.view_mode() {
         app::ViewMode::DirectoryTree => {
-            let filter_applied =
-                !app.directory_tree().pattern().is_empty() || app.directory_tree().diffs_only();
             match key.code {
                 // Esc is layered: while a filter is applied it is the natural
                 // "cancel / clear" gesture, so it must clear the filter rather
@@ -166,7 +164,7 @@ where
                 // Only with nothing left to dismiss does it quit (Issue #233).
                 // Focused on the inline panel, Esc is its Back first.
                 KeyCode::Esc | KeyCode::Backspace
-                    if filter_applied && !app.inline_panel_focused() =>
+                    if app.directory_tree().is_filtering() && !app.inline_panel_focused() =>
                 {
                     app.directory_tree_mut().clear();
                     return Ok(());
@@ -385,7 +383,7 @@ fn click_surface(app: &App) -> impl PartialEq {
             .exclusion_editor()
             .map(|editor| editor.editing()),
         tree.active(),
-        tree.pattern().is_empty() && !tree.diffs_only(),
+        tree.is_filtering(),
     )
 }
 

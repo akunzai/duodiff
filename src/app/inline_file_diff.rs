@@ -33,6 +33,27 @@ pub(crate) struct SelectedRow<'a> {
     pub(crate) is_dir: bool,
 }
 
+impl<'a> From<&'a super::FlatRow> for SelectedRow<'a> {
+    fn from(row: &'a super::FlatRow) -> Self {
+        Self {
+            path: &row.relative_path,
+            is_dir: row.is_dir(),
+        }
+    }
+}
+
+/// The one thing keeping the panel off the Directory Tree's screen, the first
+/// the user has to change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Obstacle {
+    /// The panel is switched off.
+    Disabled,
+    /// No row is selected, or a directory is.
+    NoFile,
+    /// The terminal is too short for it.
+    NoRoom,
+}
+
 /// What the panel decides on: the Screen, the selection, and the shared
 /// session, read by `App` at the moment of asking.
 #[derive(Clone, Copy, Debug, Default)]
@@ -60,7 +81,7 @@ pub(crate) struct Facts<'a> {
 impl Facts<'_> {
     /// Staged edits on a Directory Tree row, which the panel must not drop
     /// without asking.
-    fn staged(&self) -> bool {
+    pub(crate) fn staged(&self) -> bool {
         !self.file_pair && self.opened.is_some() && self.dirty
     }
 
@@ -128,6 +149,21 @@ pub(crate) struct InlineFileDiffPanel {
 }
 
 impl InlineFileDiffPanel {
+    /// What keeps the panel off the Directory Tree's screen, if anything.
+    /// Steady while the selected row's load runs, so focus does not flicker
+    /// with it.
+    pub(crate) fn obstacle(&self, selected: Option<SelectedRow<'_>>) -> Option<Obstacle> {
+        if !self.enabled {
+            Some(Obstacle::Disabled)
+        } else if selected.is_none_or(|row| row.is_dir) {
+            Some(Obstacle::NoFile)
+        } else if !self.fits {
+            Some(Obstacle::NoRoom)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn is_enabled(&self) -> bool {
         self.enabled
     }
@@ -161,16 +197,12 @@ impl InlineFileDiffPanel {
             return;
         }
         let row = selected.map(|row| row.path);
-        let shown = self.enabled && self.fits && selected.is_some_and(|row| !row.is_dir);
+        let shown = self.obstacle(selected).is_none();
         match &self.waiting_on {
             Some(waiting) if waiting.as_deref() != row => self.set_focus(false),
             _ if shown => self.waiting_on = None,
             _ => self.waiting_on = Some(row.map(Path::to_path_buf)),
         }
-    }
-
-    pub(crate) fn fits(&self) -> bool {
-        self.fits
     }
 
     pub(crate) fn set_fits(&mut self, fits: bool) {
@@ -337,6 +369,44 @@ mod tests {
         panel.set_fits(true);
         panel.set_focus(true);
         panel
+    }
+
+    #[test]
+    fn an_obstacle_names_the_first_thing_the_user_has_to_change() {
+        let mut panel = InlineFileDiffPanel::default();
+        assert_eq!(panel.obstacle(None), Some(Obstacle::Disabled));
+        panel.toggle_enabled();
+        assert_eq!(panel.obstacle(None), Some(Obstacle::NoFile));
+        assert_eq!(panel.obstacle(dir("b")), Some(Obstacle::NoFile));
+        assert_eq!(panel.obstacle(file("a")), Some(Obstacle::NoRoom));
+        panel.set_fits(true);
+        assert_eq!(panel.obstacle(file("a")), None);
+    }
+
+    #[test]
+    fn staged_edits_count_only_for_a_directory_tree_row() {
+        let staged = Facts {
+            opened: Some(Path::new("a")),
+            dirty: true,
+            ..Facts::default()
+        };
+        assert!(staged.staged());
+        for not_staged in [
+            Facts {
+                dirty: false,
+                ..staged
+            },
+            Facts {
+                opened: None,
+                ..staged
+            },
+            Facts {
+                file_pair: true,
+                ..staged
+            },
+        ] {
+            assert!(!not_staged.staged(), "{not_staged:?}");
+        }
     }
 
     #[test]

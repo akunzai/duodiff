@@ -272,7 +272,9 @@ impl DirectoryTreeState {
         &self.pattern
     }
 
-    /// True when the row list should exclude [`DiffState::Identical`] rows.
+    /// True when the row list excludes [`DiffState::Identical`] rows. Whether a
+    /// filter applies at all is [`DirectoryTreeState::is_filtering`].
+    #[cfg(test)]
     pub(crate) fn diffs_only(&self) -> bool {
         self.diffs_only
     }
@@ -843,7 +845,7 @@ impl DirectoryTreeState {
     }
 
     /// Whether a filter applies, listing its matches instead of the tree.
-    fn is_filtering(&self) -> bool {
+    pub(crate) fn is_filtering(&self) -> bool {
         !self.pattern.is_empty() || self.diffs_only
     }
 

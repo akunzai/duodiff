@@ -24,7 +24,7 @@ pub use directory_tree::{DirectoryTreeState, FlatRow};
 pub use file_diff::FileDiffState;
 pub use help::{HelpState, HelpTopic};
 use inline_file_diff::InlineFileDiffPanel;
-pub(crate) use inline_file_diff::{Follow, InlineFileDiffState};
+pub(crate) use inline_file_diff::{Follow, InlineFileDiffState, Obstacle};
 pub use palette::PaletteState;
 
 use crate::diff::{AlignedNode, FileInfo};
@@ -908,12 +908,7 @@ impl App {
                 .is_above(ViewMode::FileDiff, ViewMode::DirectoryTree),
             file_pair: self.file_pair.is_some(),
             filtering: self.directory_tree.active(),
-            selected: self
-                .selected_row()
-                .map(|row| inline_file_diff::SelectedRow {
-                    path: &row.relative_path,
-                    is_dir: row.is_dir(),
-                }),
+            selected: self.selected_row().map(Into::into),
             opened: self
                 .file_diff
                 .opened_row()
@@ -940,13 +935,7 @@ impl App {
         // A move held back by the staged-edits question has not happened yet:
         // Cancel returns to the staged row, which keeps its focus.
         if follow != Follow::AskBeforeLeaving {
-            let selected =
-                self.directory_tree
-                    .selected_row()
-                    .map(|row| inline_file_diff::SelectedRow {
-                        path: &row.relative_path,
-                        is_dir: row.is_dir(),
-                    });
+            let selected = self.directory_tree.selected_row().map(Into::into);
             let on_tree = self.view_mode() == ViewMode::DirectoryTree;
             self.inline_panel.settle_focus(on_tree, selected);
         }
@@ -987,9 +976,7 @@ impl App {
     /// Whether File Diff's session, opened from the Directory Tree, holds
     /// staged edits that are not written yet.
     pub(crate) fn has_staged_session(&self) -> bool {
-        self.file_pair.is_none()
-            && self.file_diff.opened_row().is_some()
-            && self.file_diff.content().is_dirty()
+        self.inline_facts().staged()
     }
 
     /// Cancel a row change: select the row with the staged edits again,
@@ -1108,14 +1095,16 @@ impl App {
         self.inline_panel.set_focus(false);
     }
 
-    /// Whether the inline File Diff panel is on screen for the selected row:
-    /// enabled, on the Directory Tree, a file row selected, and room for it.
-    /// Steady while that row's load runs, so focus does not flicker with it.
+    /// What keeps the inline File Diff panel off the Directory Tree's screen,
+    /// if anything.
+    pub(crate) fn inline_panel_obstacle(&self) -> Option<Obstacle> {
+        self.inline_panel
+            .obstacle(self.selected_row().map(Into::into))
+    }
+
+    /// Whether the inline File Diff panel is on screen for the selected row.
     pub(crate) fn inline_panel_shown(&self) -> bool {
-        self.inline_panel.is_enabled()
-            && self.inline_panel.fits()
-            && self.view_mode() == ViewMode::DirectoryTree
-            && self.selected_row().is_some_and(|row| !row.is_dir())
+        self.view_mode() == ViewMode::DirectoryTree && self.inline_panel_obstacle().is_none()
     }
 
     /// Whether the inline File Diff panel has keyboard focus. It asks for
