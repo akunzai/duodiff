@@ -499,14 +499,14 @@ impl DirectoryTreeState {
         true
     }
 
-    /// Record a tree click at `idx` for double-click detection (400ms window).
+    /// Record a tree click at `idx` for double-click detection ([`super::DOUBLE_CLICK`] window).
     /// Returns `true` if this click is a double-click on the same index.
     pub(crate) fn note_click(&mut self, idx: usize) -> bool {
         let now = std::time::Instant::now();
         let is_double_click = Some(idx) == self.last_click_idx
             && self
                 .last_click_time
-                .is_some_and(|t| now.duration_since(t) < std::time::Duration::from_millis(400));
+                .is_some_and(|t| now.duration_since(t) < super::DOUBLE_CLICK);
         if is_double_click {
             self.last_click_idx = None;
             self.last_click_time = None;

@@ -150,41 +150,6 @@ pub fn draw_config_content(f: &mut Frame, view: &ConfigView, body_area: Rect) {
 
 use crate::layout::{exclusion_editor_layout, ExclusionEditorLayout};
 
-fn exclusion_editor_hint(editing: bool, theme: Theme) -> Line<'static> {
-    let key = |label: &'static str| Span::styled(label, Style::default().fg(theme.accent).bold());
-    let sep = || Span::raw("  ·  ");
-    if editing {
-        return Line::from(vec![
-            key("⏎"),
-            Span::raw("  confirm"),
-            sep(),
-            key("Esc"),
-            Span::raw("  abort"),
-        ]);
-    }
-    Line::from(vec![
-        key("a"),
-        Span::raw(" +"),
-        sep(),
-        key("⏎"),
-        Span::raw(" ✎"),
-        sep(),
-        key("d"),
-        Span::raw(" −"),
-        sep(),
-        key("r"),
-        Span::raw(" ↺"),
-        sep(),
-        key("J/K"),
-        Span::raw(" ↕"),
-        sep(),
-        key("^s"),
-        Span::raw(" ✓"),
-        sep(),
-        key("Esc"),
-    ])
-}
-
 fn draw_exclusion_editor(
     f: &mut Frame,
     editor: &ExclusionEditorView<'_>,
@@ -198,7 +163,10 @@ fn draw_exclusion_editor(
         .border_style(Style::default().fg(theme.accent));
     f.render_widget(block, layout.popup);
     f.render_widget(
-        Paragraph::new(exclusion_editor_hint(editor.editing, theme)),
+        Paragraph::new(Line::from(crate::hints::exclusion_editor(
+            editor.editing,
+            theme,
+        ))),
         layout.hint,
     );
 

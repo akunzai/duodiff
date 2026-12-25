@@ -7,6 +7,7 @@
 //! row's position from its own count of lines.
 
 use crate::commands::Command;
+use crate::hints::Hint;
 use crate::view::{
     BaseScreenView, ConfigRowView, ConfigView, ConfirmChoiceView, ConfirmView, HelpTopicView,
     HelpView, ScreenView,
@@ -670,6 +671,39 @@ pub struct ConfirmLayout {
     pub rows: Vec<ConfirmRow>,
 }
 
+impl ConfirmLayout {
+    /// The choice whose chip is painted at `at`, by index into
+    /// [`ConfirmView::choices`]. A row of chips is centered as ratatui centers
+    /// a line, and one the popup has no room for is not painted.
+    pub fn choice_at(&self, choices: &[ConfirmChoiceView<'_>], at: Position) -> Option<usize> {
+        let body = Rect {
+            x: self.popup.x + 1 + CONFIRM_PAD_X,
+            y: self.popup.y + 1 + CONFIRM_PAD_Y,
+            width: self.popup.width.saturating_sub(2 + 2 * CONFIRM_PAD_X),
+            height: self.popup.height.saturating_sub(2 + 2 * CONFIRM_PAD_Y),
+        };
+        if !body.contains(at) {
+            return None;
+        }
+        let ConfirmRow::Choices(range) = self.rows.get(usize::from(at.y - body.y))? else {
+            return None;
+        };
+        let width = |i: usize| crate::wrap::display_width(&confirm_chip_text(&choices[i]));
+        let row_width =
+            range.clone().map(width).sum::<usize>() + CONFIRM_BUTTON_GAP * (range.len() - 1);
+        let column = usize::from(at.x - body.x);
+        let mut start = (usize::from(body.width) / 2).saturating_sub(row_width / 2);
+        for i in range.clone() {
+            let end = start + width(i);
+            if (start..end).contains(&column) {
+                return Some(i);
+            }
+            start = end + CONFIRM_BUTTON_GAP;
+        }
+        None
+    }
+}
+
 pub fn confirm_layout(view: &ConfirmView<'_>, area: Rect) -> ConfirmLayout {
     let width = (area.width * 3 / 4)
         .clamp(CONFIRM_MIN_WIDTH, CONFIRM_MAX_WIDTH)
@@ -759,6 +793,8 @@ pub enum HitTarget {
     /// A progress popup with no mouse action; do not click the rows beneath it.
     Loading,
     ConfirmClose,
+    /// An index into the Confirm dialog's choices.
+    ConfirmChoice(usize),
     TopBarLink(Command),
     /// Inside the Command Palette but on nothing clickable.
     Palette,
@@ -777,6 +813,10 @@ pub enum HitTarget {
     /// An index into the Help topic index.
     HelpTopic(usize),
     RepositoryLink,
+    /// An index into the exclusion editor's rules, scroll applied; may be past the end.
+    ExclusionRow(usize),
+    /// A key hint in the footer or the exclusion editor.
+    Hint(Hint),
 }
 
 /// Resolve `(column, row)` against `screen` painted into `area`, topmost first
@@ -786,16 +826,28 @@ pub enum HitTarget {
 pub fn hit_test(screen: &ScreenView<'_>, area: Rect, column: u16, row: u16) -> Option<HitTarget> {
     let at = Position::new(column, row);
     if let Some(confirm) = &screen.confirm {
-        let popup = confirm_layout(confirm, area).popup;
-        return Some(if close_button_contains(popup, at) {
+        let layout = confirm_layout(confirm, area);
+        return Some(if close_button_contains(layout.popup, at) {
             HitTarget::ConfirmClose
         } else {
-            HitTarget::Modal
+            layout
+                .choice_at(&confirm.choices, at)
+                .map_or(HitTarget::Modal, HitTarget::ConfirmChoice)
         });
     }
     if let BaseScreenView::Config(config) = &screen.base {
-        if config.exclusion_editor.is_some() {
-            return Some(HitTarget::Modal);
+        if let Some(editor) = &config.exclusion_editor {
+            let layout = exclusion_editor_layout(editor.draft.len(), area);
+            let target = if layout.hint.contains(at) {
+                crate::hints::exclusion_editor(editor.editing, editor.theme)
+                    .at(column - layout.hint.x)
+                    .map(HitTarget::Hint)
+            } else {
+                layout.list.contains(at).then(|| {
+                    HitTarget::ExclusionRow(editor.scroll_offset + usize::from(row - layout.list.y))
+                })
+            };
+            return Some(target.unwrap_or(HitTarget::Modal));
         }
     }
 
@@ -821,11 +873,23 @@ pub fn hit_test(screen: &ScreenView<'_>, area: Rect, column: u16, row: u16) -> O
         return Some(HitTarget::Loading);
     }
 
-    let top_bar = match &screen.base {
-        BaseScreenView::DirectoryTree(view) => tree_layout(&view.layout_inputs, area).top_bar,
-        BaseScreenView::FileDiff(view) => diff_layout(&view.layout_inputs, area).top_bar,
-        BaseScreenView::Config(view) => config_layout(view.footer.height(), area).top_bar,
-        BaseScreenView::Help(view) => help_layout(view.footer.height(), area).top_bar,
+    let (top_bar, footer_area, footer) = match &screen.base {
+        BaseScreenView::DirectoryTree(view) => {
+            let layout = tree_layout(&view.layout_inputs, area);
+            (layout.top_bar, layout.footer, &view.footer)
+        }
+        BaseScreenView::FileDiff(view) => {
+            let layout = diff_layout(&view.layout_inputs, area);
+            (layout.top_bar, layout.footer, &view.footer)
+        }
+        BaseScreenView::Config(view) => {
+            let layout = config_layout(view.footer.height(), area);
+            (layout.top_bar, layout.footer, &view.footer)
+        }
+        BaseScreenView::Help(view) => {
+            let layout = help_layout(view.footer.height(), area);
+            (layout.top_bar, layout.footer, &view.footer)
+        }
     };
     if top_bar.contains(at) {
         let links = top_bar_links(
@@ -843,6 +907,12 @@ pub fn hit_test(screen: &ScreenView<'_>, area: Rect, column: u16, row: u16) -> O
     }
     if palette.is_some() {
         return Some(HitTarget::PaletteOutside);
+    }
+    if footer_area.contains(at) {
+        let row = footer.rows.get(usize::from(row - footer_area.y))?;
+        return crate::hints::footer_row(row, footer, usize::from(footer_area.width))
+            .at(column - footer_area.x)
+            .map(HitTarget::Hint);
     }
 
     match &screen.base {
@@ -894,6 +964,28 @@ pub fn hit_test(screen: &ScreenView<'_>, area: Rect, column: u16, row: u16) -> O
             (link && column >= layout.text.x + 2).then_some(HitTarget::RepositoryLink)
         }
     }
+}
+
+/// The cells of the button painted at `at`: the key hint, dialog choice, close
+/// button, or link a click there would press. List rows are not buttons.
+pub fn button_at(screen: &ScreenView<'_>, area: Rect, at: Position) -> Option<Rect> {
+    let target = hit_test(screen, area, at.x, at.y).filter(|target| {
+        matches!(
+            target,
+            HitTarget::ConfirmClose
+                | HitTarget::ConfirmChoice(_)
+                | HitTarget::TopBarLink(_)
+                | HitTarget::PaletteClose
+                | HitTarget::ScreenClose
+                | HitTarget::Hint(_)
+        )
+    })?;
+    // A button is one unbroken run of cells on one row, so walk out to its
+    // ends rather than have every target carry its own rect.
+    let same = |x: &u16| hit_test(screen, area, *x, at.y) == Some(target);
+    let left = (area.x..at.x).rev().take_while(same).last().unwrap_or(at.x);
+    let right = (at.x..area.right()).take_while(same).last().unwrap_or(at.x);
+    Some(Rect::new(left, at.y, right - left + 1, 1))
 }
 
 fn close_button_contains(area: Rect, at: Position) -> bool {
@@ -1139,14 +1231,96 @@ mod tests {
         }
     }
 
+    /// Every painted cell of a footer hint, and no other cell, is that hint,
+    /// after wide characters and on a terminal too narrow for them all.
     #[test]
-    fn the_exclusion_editor_absorbs_every_position() {
+    fn a_painted_footer_hint_is_its_target() {
+        let mut app = app_on(ViewMode::DirectoryTree);
+        app.directory_tree_mut().open();
+        app.directory_tree_mut().input_mut().set("中文");
+        for (width, expected) in [
+            (80, vec!["Enter:apply", "Esc:cancel", "Ctrl+f:diffs only"]),
+            (45, vec!["Enter:apply", "Esc:cancel"]),
+        ] {
+            let area = Rect { width, ..AREA };
+            crate::view::prepare_frame(&mut app, area);
+            let screen = crate::view::assemble(&app);
+            let mut terminal = Terminal::new(TestBackend::new(width, area.height)).unwrap();
+            terminal.draw(|f| crate::ui::draw(f, &screen)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let mut painted: Vec<(Hint, String)> = Vec::new();
+            for at in area.positions() {
+                let Some(HitTarget::Hint(hint @ Hint::Press(_))) =
+                    hit_test(&screen, area, at.x, at.y)
+                else {
+                    continue;
+                };
+                match painted.last_mut() {
+                    Some((last, text)) if *last == hint => text.push_str(buffer[at].symbol()),
+                    _ => painted.push((hint, buffer[at].symbol().to_string())),
+                }
+            }
+            let labels: Vec<_> = painted.iter().map(|(_, text)| text.as_str()).collect();
+            assert_eq!(labels, expected, "at width {width}");
+        }
+    }
+
+    /// Every painted cell of a choice chip, and no other cell, picks that
+    /// choice, on one row or wrapped onto several.
+    #[test]
+    fn a_painted_choice_chip_is_its_choice_target() {
+        let app = app_on(ViewMode::DirectoryTree);
+        let lines = vec!["To     /dst.txt".to_string()];
+        for labels in [
+            vec!["Copy", "Cancel"],
+            vec!["Save staged changes", "Discard staged changes", "Cancel"],
+        ] {
+            let mut screen = crate::view::assemble(&app);
+            screen.confirm = Some(ConfirmView {
+                title: "Confirm",
+                headline: "Replace the destination?",
+                lines: &lines,
+                choices: ('a'..)
+                    .zip(&labels)
+                    .map(|(key, label)| ConfirmChoiceView { key, label })
+                    .collect(),
+                theme: crate::theme::Theme::DARK,
+            });
+            let mut terminal = Terminal::new(TestBackend::new(AREA.width, AREA.height)).unwrap();
+            terminal.draw(|f| crate::ui::draw(f, &screen)).unwrap();
+            let buffer = terminal.backend().buffer();
+
+            let mut hits = vec![String::new(); labels.len()];
+            for at in AREA.positions() {
+                if let Some(HitTarget::ConfirmChoice(i)) = hit(&screen, at) {
+                    hits[i].push_str(buffer[at].symbol());
+                }
+            }
+            let chips: Vec<String> = screen
+                .confirm
+                .as_ref()
+                .unwrap()
+                .choices
+                .iter()
+                .map(confirm_chip_text)
+                .collect();
+            assert_eq!(hits, chips);
+        }
+    }
+
+    #[test]
+    fn the_exclusion_editor_absorbs_every_position_it_does_not_claim() {
         let mut app = app_on(ViewMode::ConfigMenu);
         app.open_exclusion_editor();
         let screen = crate::view::assemble(&app);
-        for y in 0..AREA.height {
-            for x in [0, 40, 76] {
-                assert_eq!(hit(&screen, Position::new(x, y)), Some(HitTarget::Modal));
+        let rules = app.config().exclusion_editor().unwrap().draft().len();
+        let layout = exclusion_editor_layout(rules, AREA);
+        for at in AREA.positions() {
+            let target = hit(&screen, at);
+            if layout.list.contains(at) {
+                assert!(matches!(target, Some(HitTarget::ExclusionRow(_))));
+            } else if !layout.hint.contains(at) {
+                assert_eq!(target, Some(HitTarget::Modal), "{at:?}");
             }
         }
     }
@@ -1245,7 +1419,14 @@ mod tests {
         );
         // The bottom border and the footer below it are not rows.
         assert_eq!(hit(&screen, Position::new(3, body.bottom() - 1)), None);
-        assert_eq!(hit(&screen, Position::new(3, AREA.height - 1)), None);
+        assert_eq!(
+            hit(&screen, Position::new(3, AREA.height - 1)),
+            Some(HitTarget::Hint(Hint::OpenPalette))
+        );
+        assert_eq!(
+            hit(&screen, Position::new(AREA.width - 1, AREA.height - 1)),
+            None
+        );
     }
 
     /// A row that wraps onto several lines pushes every row after it down by

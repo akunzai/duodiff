@@ -69,6 +69,8 @@ pub struct ScreenView<'a> {
     pub confirm: Option<ConfirmView<'a>>,
     pub palette: Option<PaletteView<'a>>,
     pub loading: Option<LoadingView>,
+    /// The cell the mouse is over, whose button is highlighted.
+    pub pointer: Option<ratatui::layout::Position>,
 }
 
 /// A non-modal progress popup; other screens and interactive overlays stay reachable.
@@ -556,6 +558,7 @@ pub fn assemble(app: &App) -> ScreenView<'_> {
         confirm: confirm(app),
         palette: palette(app),
         loading: loading(app),
+        pointer: app.pointer(),
     }
 }
 

@@ -2,6 +2,7 @@
 use crate::app::{self, App};
 #[cfg(test)]
 use crate::event::AppEvent;
+use crate::hints::Hint;
 use crate::keymap::{Gesture, KeyAction};
 use crossterm::event::{KeyCode, KeyEvent, MouseEvent, MouseEventKind};
 use ratatui::Terminal;
@@ -348,7 +349,50 @@ where
     handle_mouse_with_commands(mouse, app, terminal, &mut commands).await
 }
 
+/// What a click can land on: the screen, and what is open or being typed on
+/// it. When it changes, other buttons are under the pointer.
+fn click_surface(app: &App) -> impl PartialEq {
+    let tree = app.directory_tree();
+    (
+        app.view_mode(),
+        app.confirm_modal().is_some(),
+        app.palette_visible(),
+        app.config()
+            .exclusion_editor()
+            .map(|editor| editor.editing()),
+        tree.active(),
+        tree.pattern().is_empty() && !tree.diffs_only(),
+    )
+}
+
+/// Handle a mouse event. A left click that changes what is clickable swallows
+/// the next one if it follows at once: that is the rest of a double-click, not
+/// aimed at what just appeared.
 pub async fn handle_mouse_with_commands<B: ratatui::backend::Backend>(
+    mouse: MouseEvent,
+    app: &mut App,
+    terminal: &mut Terminal<B>,
+    commands: &mut crate::commands::Commands,
+) -> Result<(), Box<dyn std::error::Error>>
+where
+    B::Error: 'static,
+{
+    app.move_pointer(ratatui::layout::Position::new(mouse.column, mouse.row));
+    if mouse.kind != MouseEventKind::Down(crossterm::event::MouseButton::Left) {
+        return dispatch_mouse(mouse, app, terminal, commands).await;
+    }
+    if app.click_guarded() {
+        return Ok(());
+    }
+    let before = click_surface(app);
+    dispatch_mouse(mouse, app, terminal, commands).await?;
+    if click_surface(app) != before {
+        app.guard_clicks();
+    }
+    Ok(())
+}
+
+async fn dispatch_mouse<B: ratatui::backend::Backend>(
     mouse: MouseEvent,
     app: &mut App,
     terminal: &mut Terminal<B>,
@@ -386,15 +430,22 @@ where
         return Ok(());
     }
 
-    // Confirm and the exclusion editor capture the mouse as handle_key
-    // captures keys: only the Confirm close button acts.
-    if matches!(hit, Some(HitTarget::Modal | HitTarget::ConfirmClose)) {
-        if mouse.kind == MouseEventKind::Down(crossterm::event::MouseButton::Left)
-            && hit == Some(HitTarget::ConfirmClose)
-        {
+    // Confirm captures the mouse as handle_key captures keys: only its close
+    // button and choices act.
+    if app.confirm_modal().is_some() {
+        let left_click = mouse.kind == MouseEventKind::Down(crossterm::event::MouseButton::Left);
+        let chosen = match hit {
+            Some(HitTarget::ConfirmClose) => Some(app::ConfirmAction::Cancel),
+            Some(HitTarget::ConfirmChoice(idx)) => app
+                .confirm_modal()
+                .and_then(|modal| modal.choices.get(idx))
+                .map(|choice| choice.action.clone()),
+            _ => None,
+        };
+        if let Some(action) = chosen.filter(|_| left_click) {
             let outcome = commands.execute(
                 app,
-                crate::commands::Invocation::Confirmation(app::ConfirmAction::Cancel),
+                crate::commands::Invocation::Confirmation(action),
                 terminal,
             )?;
             present_command_outcome(app, outcome);
@@ -402,8 +453,37 @@ where
         return Ok(());
     }
 
+    // So does the exclusion editor, whose hints press the keys they name. The
+    // wheel moves between rules, but leaves alone one being typed.
+    if let Some(editor) = app.config().exclusion_editor() {
+        let step = |code| KeyEvent::new(code, crossterm::event::KeyModifiers::NONE);
+        match mouse.kind {
+            MouseEventKind::ScrollDown if !editor.editing() => {
+                app.exclusion_editor_key(step(KeyCode::Down));
+            }
+            MouseEventKind::ScrollUp if !editor.editing() => {
+                app.exclusion_editor_key(step(KeyCode::Up));
+            }
+            MouseEventKind::Down(crossterm::event::MouseButton::Left) => match hit {
+                Some(HitTarget::Hint(Hint::Press(key))) => app.exclusion_editor_key(key),
+                Some(HitTarget::ExclusionRow(idx)) => app.click_exclusion(idx),
+                _ => {}
+            },
+            _ => {}
+        }
+        return Ok(());
+    }
+
     match mouse.kind {
         MouseEventKind::Down(crossterm::event::MouseButton::Left) => match hit {
+            Some(HitTarget::Hint(hint)) => match hint {
+                Hint::Run(command) => run_command(command, app, terminal, commands)?,
+                Hint::OpenPalette => app.open_palette(),
+                Hint::ClearFilter => app.directory_tree_mut().clear(),
+                Hint::Press(key) => {
+                    handle_key_with_commands(key, app, terminal, commands).await?;
+                }
+            },
             Some(HitTarget::TopBarLink(command)) => {
                 app.palette_mut().close();
                 run_top_bar_link(command, app, terminal, commands)?;
@@ -455,6 +535,8 @@ where
                 HitTarget::Palette
                 | HitTarget::Modal
                 | HitTarget::ConfirmClose
+                | HitTarget::ConfirmChoice(_)
+                | HitTarget::ExclusionRow(_)
                 | HitTarget::Loading,
             )
             | None => {}
@@ -1656,6 +1738,356 @@ mod tests {
         }
     }
 
+    /// Left-click the first cell where `text` is painted, well after any
+    /// click before it.
+    async fn click_text(
+        text: &str,
+        app: &mut App,
+        terminal: &mut Terminal<ratatui::backend::TestBackend>,
+        commands: &mut crate::commands::Commands,
+    ) {
+        app.lift_click_guard();
+        press_at(find_text(text, app, terminal), app, terminal, commands).await;
+    }
+
+    /// Double-click the first cell where `text` is painted.
+    async fn double_click_text(
+        text: &str,
+        app: &mut App,
+        terminal: &mut Terminal<ratatui::backend::TestBackend>,
+        commands: &mut crate::commands::Commands,
+    ) {
+        app.lift_click_guard();
+        let at = find_text(text, app, terminal);
+        for _ in 0..2 {
+            press_at(at, app, terminal, commands).await;
+            crate::view::prepare_frame(app, terminal.size().unwrap().into());
+        }
+    }
+
+    /// The first cell where `text` is painted.
+    fn find_text(
+        text: &str,
+        app: &mut App,
+        terminal: &mut Terminal<ratatui::backend::TestBackend>,
+    ) -> ratatui::layout::Position {
+        let area: ratatui::layout::Rect = terminal.size().unwrap().into();
+        crate::view::prepare_frame(app, area);
+        let screen = crate::view::assemble(app);
+        terminal.draw(|f| crate::ui::draw(f, &screen)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let symbols: Vec<String> = text.chars().map(String::from).collect();
+        area.positions()
+            .find(|at| {
+                symbols.iter().zip(at.x..).all(|(symbol, x)| {
+                    buffer
+                        .cell((x, at.y))
+                        .is_some_and(|cell| cell.symbol() == symbol)
+                })
+            })
+            .unwrap_or_else(|| panic!("{text:?} is not on screen: {buffer:?}"))
+    }
+
+    async fn press_at(
+        at: ratatui::layout::Position,
+        app: &mut App,
+        terminal: &mut Terminal<ratatui::backend::TestBackend>,
+        commands: &mut crate::commands::Commands,
+    ) {
+        handle_mouse_with_commands(
+            MouseEvent {
+                kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+                column: at.x,
+                row: at.y,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            },
+            app,
+            terminal,
+            commands,
+        )
+        .await
+        .unwrap();
+    }
+
+    fn click_fixture() -> (
+        Terminal<ratatui::backend::TestBackend>,
+        crate::commands::Commands,
+    ) {
+        let (tx, _rx) = tokio::sync::mpsc::channel(8);
+        (
+            Terminal::new(ratatui::backend::TestBackend::new(100, 40)).unwrap(),
+            crate::commands::Commands::new(tx),
+        )
+    }
+
+    /// A click on a choice answers the dialog, but not one landing right as
+    /// the dialog appears: that is the rest of the double-click that opened it.
+    #[tokio::test]
+    async fn clicking_a_confirm_choice_answers_it_once_the_dialog_has_settled() {
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        std::fs::write(left.path().join("a.txt"), "left").unwrap();
+        std::fs::write(right.path().join("a.txt"), "right").unwrap();
+        let read = || std::fs::read_to_string(right.path().join("a.txt")).unwrap();
+        let mut app = App::new(left.path().into(), right.path().into());
+        app.directory_tree_mut()
+            .set_flat_rows(vec![crate::app::FlatRow {
+                relative_path: "a.txt".into(),
+                name: "a.txt".into(),
+                state: crate::diff::DiffState::DifferentSameTime,
+                left: Some(crate::test_support::file_info(false)),
+                right: Some(crate::test_support::file_info(false)),
+                ..Default::default()
+            }]);
+        app.apply_filter();
+        let (mut terminal, mut commands) = click_fixture();
+        let copy = crate::commands::Command::CopyLeftToRight;
+
+        run_command(copy, &mut app, &mut terminal, &mut commands).unwrap();
+        let yes = find_text("[Y]", &mut app, &mut terminal);
+        press_at(yes, &mut app, &mut terminal, &mut commands).await;
+        assert!(app.confirm_modal().is_some(), "too soon to be aimed at it");
+        click_text("[N]", &mut app, &mut terminal, &mut commands).await;
+        assert!(app.confirm_modal().is_none());
+        assert_eq!(read(), "right");
+
+        run_command(copy, &mut app, &mut terminal, &mut commands).unwrap();
+        click_text("[Y]", &mut app, &mut terminal, &mut commands).await;
+        assert!(app.confirm_modal().is_none());
+        assert_eq!(read(), "left");
+    }
+
+    /// Each footer hint of the Directory Tree does what its key does.
+    #[tokio::test]
+    async fn clicking_a_tree_footer_hint_does_what_its_key_does() {
+        let mut app = App::new("/left".into(), "/right".into());
+        app.directory_tree_mut().set_flat_rows(vec![
+            crate::test_support::flat_row("a.txt"),
+            crate::test_support::flat_row("b.txt"),
+        ]);
+        app.apply_filter();
+        let (mut terminal, mut commands) = click_fixture();
+
+        click_text("Command Palette", &mut app, &mut terminal, &mut commands).await;
+        assert!(app.palette_visible());
+        click_text("[x]", &mut app, &mut terminal, &mut commands).await;
+        assert!(!app.palette_visible());
+
+        run_command(
+            crate::commands::Command::Filter,
+            &mut app,
+            &mut terminal,
+            &mut commands,
+        )
+        .unwrap();
+        app.directory_tree_mut().input_mut().set("a");
+        click_text("Ctrl+f:diffs", &mut app, &mut terminal, &mut commands).await;
+        assert!(app.directory_tree().editing_diffs_only());
+        click_text("Ctrl+f:diffs", &mut app, &mut terminal, &mut commands).await;
+        assert!(!app.directory_tree().editing_diffs_only());
+        click_text("Enter:apply", &mut app, &mut terminal, &mut commands).await;
+        assert!(!app.directory_tree().active());
+        assert_eq!(app.directory_tree().pattern(), "a");
+
+        click_text("/:edit", &mut app, &mut terminal, &mut commands).await;
+        assert!(app.directory_tree().active());
+        app.directory_tree_mut().input_mut().set("b");
+        click_text("Esc:cancel", &mut app, &mut terminal, &mut commands).await;
+        assert!(!app.directory_tree().active());
+        assert_eq!(app.directory_tree().pattern(), "a");
+
+        click_text("Esc/Backspace", &mut app, &mut terminal, &mut commands).await;
+        assert_eq!(app.directory_tree().pattern(), "");
+        assert!(!app.should_quit());
+    }
+
+    /// The second half of a double-click never reaches the button that the
+    /// first half put under the pointer.
+    #[tokio::test]
+    async fn double_clicking_a_hint_presses_it_once() {
+        let mut app = App::new("/left".into(), "/right".into());
+        app.directory_tree_mut()
+            .set_flat_rows(vec![crate::test_support::flat_row("a.txt")]);
+        app.apply_filter();
+        let (mut terminal, mut commands) = click_fixture();
+
+        double_click_text("Command Palette", &mut app, &mut terminal, &mut commands).await;
+        assert!(app.palette_visible());
+        app.palette_mut().close();
+
+        run_command(
+            crate::commands::Command::Filter,
+            &mut app,
+            &mut terminal,
+            &mut commands,
+        )
+        .unwrap();
+        app.directory_tree_mut().input_mut().set("a");
+        double_click_text("Enter:apply", &mut app, &mut terminal, &mut commands).await;
+        assert!(!app.directory_tree().active(), "not reopened");
+        assert_eq!(app.directory_tree().pattern(), "a", "not cleared");
+
+        app.open_config();
+        let saved = app.settings().saved().clone();
+        app.open_exclusion_editor();
+        let rules = app.config().exclusion_editor().unwrap().draft().len();
+        click_text("⏎ ✎", &mut app, &mut terminal, &mut commands).await;
+        double_click_text("Esc  abort", &mut app, &mut terminal, &mut commands).await;
+        let editor = app.config().exclusion_editor().unwrap();
+        assert!(!editor.editing());
+        assert_eq!(editor.draft().len(), rules, "no rule deleted");
+        double_click_text("Esc   ", &mut app, &mut terminal, &mut commands).await;
+        assert!(app.config().exclusion_editor().is_none());
+        assert_eq!(app.settings().saved(), &saved, "no setting changed");
+    }
+
+    /// File Diff's footer stages, undoes, and leaves through the same gate
+    /// as the keys it names.
+    #[tokio::test]
+    async fn clicking_a_file_diff_footer_hint_runs_its_command() {
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        std::fs::write(left.path().join("a.txt"), "same\nleft\n").unwrap();
+        std::fs::write(right.path().join("a.txt"), "same\nright\n").unwrap();
+        let mut app = App::new(left.path().into(), right.path().into());
+        app.directory_tree_mut()
+            .set_flat_rows(vec![crate::app::FlatRow {
+                relative_path: "a.txt".into(),
+                name: "a.txt".into(),
+                state: crate::diff::DiffState::DifferentSameTime,
+                left: Some(crate::test_support::file_info(false)),
+                right: Some(crate::test_support::file_info(false)),
+                ..Default::default()
+            }]);
+        app.apply_filter();
+        let (mut terminal, mut commands) = click_fixture();
+        run_command(
+            crate::commands::Command::BuiltinDiff,
+            &mut app,
+            &mut terminal,
+            &mut commands,
+        )
+        .unwrap();
+        app.finish_file_diff_load();
+
+        click_text("Next", &mut app, &mut terminal, &mut commands).await;
+        click_text("Hunk→", &mut app, &mut terminal, &mut commands).await;
+        assert!(app.diff().is_dirty());
+        click_text("undo", &mut app, &mut terminal, &mut commands).await;
+        assert!(!app.diff().is_dirty());
+
+        click_text("Hunk→", &mut app, &mut terminal, &mut commands).await;
+        click_text("back", &mut app, &mut terminal, &mut commands).await;
+        assert!(app.confirm_modal().is_some(), "staged edits ask first");
+        assert_eq!(app.view_mode(), app::ViewMode::FileDiff);
+    }
+
+    /// The button under the pointer is highlighted, whole and alone; a row
+    /// is not a button, and with mouse support off nothing is marked.
+    #[tokio::test]
+    async fn the_button_under_the_pointer_is_reversed() {
+        let mut app = App::new("/left".into(), "/right".into());
+        app.directory_tree_mut()
+            .set_flat_rows(vec![crate::test_support::flat_row("a.txt")]);
+        app.apply_filter();
+        let (mut terminal, mut commands) = click_fixture();
+        let area: ratatui::layout::Rect = terminal.size().unwrap().into();
+        async fn reversed_at(
+            column: u16,
+            row: u16,
+            app: &mut App,
+            terminal: &mut Terminal<ratatui::backend::TestBackend>,
+            commands: &mut crate::commands::Commands,
+        ) -> String {
+            let moved = MouseEvent {
+                kind: MouseEventKind::Moved,
+                column,
+                row,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            };
+            handle_mouse_with_commands(moved, app, terminal, commands)
+                .await
+                .unwrap();
+            let area = terminal.size().unwrap().into();
+            crate::view::prepare_frame(app, area);
+            let screen = crate::view::assemble(app);
+            terminal.draw(|f| crate::ui::draw(f, &screen)).unwrap();
+            let buffer = terminal.backend().buffer();
+            area.positions()
+                .filter(|at| {
+                    buffer[*at]
+                        .modifier
+                        .contains(ratatui::style::Modifier::REVERSED)
+                })
+                .map(|at| buffer[at].symbol())
+                .collect()
+        }
+
+        let footer = area.height - 1;
+        assert_eq!(
+            reversed_at(6, footer, &mut app, &mut terminal, &mut commands).await,
+            " ; or Ctrl+p Command Palette"
+        );
+        assert_eq!(
+            reversed_at(3, 2, &mut app, &mut terminal, &mut commands).await,
+            "",
+            "a tree row is not a button"
+        );
+
+        reversed_at(6, footer, &mut app, &mut terminal, &mut commands).await;
+        app.change_setting(crate::settings::SettingChange::Mouse(false));
+        crate::view::prepare_frame(&mut app, area);
+        assert_eq!(crate::view::assemble(&app).pointer, None);
+    }
+
+    /// The exclusion editor's hints, rules, and the wheel drive its draft.
+    #[tokio::test]
+    async fn the_exclusion_editor_answers_the_mouse() {
+        let mut app = App::new("/left".into(), "/right".into());
+        app.open_config();
+        app.open_exclusion_editor();
+        let (mut terminal, mut commands) = click_fixture();
+        let editor = |app: &App| app.config().exclusion_editor().unwrap().clone();
+        let rules = editor(&app).draft().to_vec();
+        assert!(rules.len() > 2);
+
+        click_text(&rules[2], &mut app, &mut terminal, &mut commands).await;
+        assert_eq!(editor(&app).selected_idx(), 2);
+        click_text("K ↕", &mut app, &mut terminal, &mut commands).await;
+        assert_eq!(editor(&app).draft()[1], rules[2]);
+        click_text("J/", &mut app, &mut terminal, &mut commands).await;
+        assert_eq!(editor(&app).draft(), rules);
+        click_text("d −", &mut app, &mut terminal, &mut commands).await;
+        assert_eq!(editor(&app).draft().len(), rules.len() - 1);
+
+        let wheel = MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 0,
+            row: 0,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        handle_mouse_with_commands(wheel, &mut app, &mut terminal, &mut commands)
+            .await
+            .unwrap();
+        assert_eq!(editor(&app).selected_idx(), 1);
+
+        // A rule being typed keeps the highlight until it is finished.
+        click_text("a +", &mut app, &mut terminal, &mut commands).await;
+        assert!(editor(&app).editing());
+        let typing = editor(&app).selected_idx();
+        click_text(&rules[0], &mut app, &mut terminal, &mut commands).await;
+        handle_mouse_with_commands(wheel, &mut app, &mut terminal, &mut commands)
+            .await
+            .unwrap();
+        assert_eq!(editor(&app).selected_idx(), typing);
+        click_text("Esc  abort", &mut app, &mut terminal, &mut commands).await;
+        assert!(!editor(&app).editing());
+
+        click_text("Esc   ", &mut app, &mut terminal, &mut commands).await;
+        assert!(app.config().exclusion_editor().is_none());
+        assert_eq!(app.view_mode(), app::ViewMode::ConfigMenu);
+    }
+
     #[tokio::test]
     async fn test_exclusion_editor_captures_every_mouse_event() {
         use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
@@ -1667,11 +2099,13 @@ mod tests {
         let mut app = App::new(PathBuf::from("left"), PathBuf::from("right"));
         app.open_config();
         app.open_exclusion_editor();
+        app.lift_click_guard();
         let settings = app.settings().saved().clone();
         let (tx, _rx) = tokio::sync::mpsc::channel(8);
 
         // Every row, including the top bar links and the Config close button,
         // with every button: none may reach the Config screen under the editor.
+        // The columns miss the editor's own `Esc` and `^s` hints.
         for row in 0..24 {
             for column in [2, 10, 40, 66, 76] {
                 for kind in [
@@ -1993,6 +2427,8 @@ mod tests {
             &crate::view::diff_layout_inputs(&app),
             Rect::new(0, 0, 80, 24),
         );
+        // The dialogs above were only just on screen.
+        app.lift_click_guard();
         handle_mouse(
             MouseEvent {
                 kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),

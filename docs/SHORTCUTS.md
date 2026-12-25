@@ -14,7 +14,7 @@ The keys below are the defaults. Most command keys can be remapped in the config
 
 ### Confirm dialogs
 
-A confirm dialog captures all keyboard and mouse input while it is open. It leads with the one sentence stating what will happen, lists the paths involved (home shown as `~`), and offers each way out as a chip. The **leftmost chip is the default** and is drawn filled — `Enter` picks it. The chip's bracketed letter is its key, and `Esc` always picks the cancelling choice. Clicking the `[x]` in its top-right corner does the same as `Esc`.
+A confirm dialog captures all keyboard and mouse input while it is open. It leads with the one sentence stating what will happen, lists the paths involved (home shown as `~`), and offers each way out as a chip. The **leftmost chip is the default** and is drawn filled — `Enter` picks it. The chip's bracketed letter is its key, and `Esc` always picks the cancelling choice. Clicking a chip picks it, and clicking the `[x]` in the top-right corner does the same as `Esc`. Clicks within 400 ms of the dialog appearing are ignored, so double-clicking what opened it cannot also answer it.
 
 ---
 
@@ -145,7 +145,7 @@ Settings are saved to `~/.config/duodiff/config.toml` only when you change a val
 
 **Scan mode** stays editable when Config is opened from the File Diff view; changing it re-scans the tree in the background without closing the diff. When a command-line flag — `--scan-mode`, `--no-mouse`, `--gitignore`, or `--no-gitignore` — holds a value other than the saved one, its row shows the value in effect and is annotated `session override; saved default: …`. Changing the row replaces the flag for the rest of the session and saves the new value, which removes the annotation.
 
-In **Global exclusions**, `a` adds, `Enter` edits, `d` deletes, `r` restores the built-in defaults into the draft (still requires `Ctrl+s`), `J`/`K` reorder, `Ctrl+s` validates, saves, and starts one re-scan, while `Esc` cancels the entire editing session without saving or scanning. The list grows with the terminal and scrolls so the highlighted rule stays visible. The Config screen shows the per-root `.gitignore`/`.duodiffignore` sources and CLI rule count as read-only provenance.
+In **Global exclusions**, `a` adds, `Enter` edits, `d` deletes, `r` restores the built-in defaults into the draft (still requires `Ctrl+s`), `J`/`K` reorder, `Ctrl+s` validates, saves, and starts one re-scan, while `Esc` cancels the entire editing session without saving or scanning. The list grows with the terminal and scrolls so the highlighted rule stays visible. The mouse works here too: click a rule to highlight it, scroll to move between rules, and click a key hint to press it. The Config screen shows the per-root `.gitignore`/`.duodiffignore` sources and CLI rule count as read-only provenance.
 
 ---
 
@@ -190,7 +190,8 @@ no `--mouse` flag; turn it on in the Config screen instead).
 
 | Action | Description |
 | --- | --- |
-| **Left Click** | Select the clicked row. |
+| **Left Click** | Select the clicked row, or press the button under the pointer: a key hint in the footer, a confirm dialog's choice, `[x]`, or a top bar link. |
+| **Hover** | The button under the pointer is highlighted like a selected row. |
 | **Right Click** | Select the pointed row (Directory Tree) and open the Command Palette. |
 | **Double Click** | Open diff view for files, or expand/collapse directory folders. |
 | **Mouse Scroll** | Synchronously scroll directory trees or diff lines. Also scrolls the Config screen, Help topic body/index, and the unified menu/palette list; scrolling over the Config screen's **Diff context** row adjusts its value instead of moving the selection. |

@@ -126,6 +126,9 @@ struct Root {
     ignore: IgnoreMatcher,
 }
 
+/// Two clicks closer together than this are one double-click.
+pub(crate) const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
+
 pub struct App {
     roots: Pair<Root>,
     /// The file pair named on the command line, when the session compares two
@@ -148,6 +151,10 @@ pub struct App {
     config: ConfigState,
     palette: PaletteState,
     confirm_modal: Option<ConfirmModal>,
+    /// When [`App::guard_clicks`] was last called.
+    clicks_guarded_at: Option<Instant>,
+    /// The cell the mouse was last over, `None` until it moves.
+    pointer: Option<ratatui::layout::Position>,
     /// Transient status toast: (message, is_error, created_at)
     status_message: Option<(String, bool, Instant)>,
     directory_tree: DirectoryTreeState,
@@ -215,6 +222,8 @@ impl App {
             config: ConfigState::default(),
             palette: PaletteState::default(),
             confirm_modal: None,
+            clicks_guarded_at: None,
+            pointer: None,
             status_message,
             directory_tree: DirectoryTreeState::default(),
             // A session starts on the left pane.
@@ -618,6 +627,11 @@ impl App {
     pub(crate) fn exclusion_editor_key(&mut self, key: crossterm::event::KeyEvent) {
         let intent = self.config.exclusion_editor_key(key);
         self.apply_config_intent(intent);
+    }
+
+    /// Highlight rule `index` in the open exclusion editor, from a click on it.
+    pub(crate) fn click_exclusion(&mut self, index: usize) {
+        self.config.click_exclusion(index);
     }
 
     fn apply_config_intent(&mut self, intent: ConfigIntent) {
@@ -1150,6 +1164,35 @@ impl App {
     /// the renderer draws (ADR-0003).
     pub(crate) fn show_confirm(&mut self, modal: ConfirmModal) {
         self.confirm_modal = Some(modal);
+        self.guard_clicks();
+    }
+
+    /// Ignore left clicks for a moment, so the second half of a double-click
+    /// cannot press what the first half, or a new dialog, put under it.
+    pub(crate) fn guard_clicks(&mut self) {
+        self.clicks_guarded_at = Some(Instant::now());
+    }
+
+    /// Follow the mouse, so the frame can mark the button under it.
+    pub(crate) fn move_pointer(&mut self, at: ratatui::layout::Position) {
+        self.pointer = Some(at);
+    }
+
+    /// The cell the mouse is over, while mouse support is on.
+    pub(crate) fn pointer(&self) -> Option<ratatui::layout::Position> {
+        self.pointer.filter(|_| self.settings.mouse())
+    }
+
+    /// Whether what is on screen is too new for a click to have been aimed at it.
+    pub(crate) fn click_guarded(&self) -> bool {
+        self.clicks_guarded_at
+            .is_some_and(|at| at.elapsed() < DOUBLE_CLICK)
+    }
+
+    /// Let clicks through at once, for tests that do not wait out the guard.
+    #[cfg(test)]
+    pub(crate) fn lift_click_guard(&mut self) {
+        self.clicks_guarded_at = None;
     }
 
     /// Open a yes/no confirmation with a single body line, for tests that need

@@ -522,6 +522,16 @@ impl ConfigState {
         }
     }
 
+    /// Highlight rule `index`, unless a rule is being typed: that edit is
+    /// finished or aborted first, as with the keys.
+    pub(crate) fn click_exclusion(&mut self, index: usize) {
+        if let Some(editor) = self.exclusion_editor.as_mut() {
+            if !editor.editing && index < editor.draft.len() {
+                editor.select(index);
+            }
+        }
+    }
+
     /// Close the exclusion editor once its draft is saved.
     pub(crate) fn close_exclusion_editor(&mut self) {
         self.exclusion_editor = None;
