@@ -1829,7 +1829,8 @@ mod tests {
         )
     }
 
-    /// The first cell where `text` is painted.
+    /// The first cell where `text` is painted. Titles paint temporary paths, so
+    /// `text` needs more than the letters and digits those are named with.
     fn find_text(
         text: &str,
         app: &mut App,
@@ -2247,12 +2248,12 @@ mod tests {
     async fn double_clicking_a_change_block_stages_the_side_clicked() {
         let left = tempfile::tempdir().unwrap();
         let right = tempfile::tempdir().unwrap();
-        std::fs::write(left.path().join("a.txt"), "L1\nsame\nL2\n").unwrap();
-        std::fs::write(right.path().join("a.txt"), "R1\nsame\nR2\n").unwrap();
+        std::fs::write(left.path().join("a.txt"), "L-1\nsame\nL-2\n").unwrap();
+        std::fs::write(right.path().join("a.txt"), "R-1\nsame\nR-2\n").unwrap();
         for inline in [false, true] {
             for (text, side, staged) in [
-                ("L2", Side::Right, ["R1", "same", "L2"]),
-                ("R2", Side::Left, ["L1", "same", "R2"]),
+                ("L-2", Side::Right, ["R-1", "same", "L-2"]),
+                ("R-2", Side::Left, ["L-1", "same", "R-2"]),
             ] {
                 let mut app = App::new(left.path().into(), right.path().into());
                 app.directory_tree_mut()
@@ -2299,8 +2300,8 @@ mod tests {
     async fn clicking_a_change_block_makes_it_the_one_staged() {
         let left = tempfile::tempdir().unwrap();
         let right = tempfile::tempdir().unwrap();
-        std::fs::write(left.path().join("a.txt"), "L1\nsame\nL2\n").unwrap();
-        std::fs::write(right.path().join("a.txt"), "R1\nsame\nR2\n").unwrap();
+        std::fs::write(left.path().join("a.txt"), "L-1\nsame\nL-2\n").unwrap();
+        std::fs::write(right.path().join("a.txt"), "R-1\nsame\nR-2\n").unwrap();
         for inline in [false, true] {
             let mut app = App::new(left.path().into(), right.path().into());
             app.directory_tree_mut()
@@ -2327,13 +2328,13 @@ mod tests {
             }
             app.finish_file_diff_load();
 
-            click_text("R2", &mut app, &mut terminal, &mut commands).await;
+            click_text("R-2", &mut app, &mut terminal, &mut commands).await;
             assert_eq!(app.inline_panel_focused(), inline);
             click_text("same", &mut app, &mut terminal, &mut commands).await;
             click_text("Hunk→", &mut app, &mut terminal, &mut commands).await;
             assert_eq!(
                 app.diff().buffer(crate::side::Side::Right).lines,
-                ["R1", "same", "L2"],
+                ["R-1", "same", "L-2"],
                 "inline: {inline}"
             );
 
