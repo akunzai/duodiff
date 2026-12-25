@@ -259,8 +259,16 @@ pub fn draw(f: &mut Frame, screen: &crate::view::ScreenView<'_>) {
         .pointer
         .and_then(|at| crate::layout::button_at(screen, f.area(), at))
     {
-        f.buffer_mut()
-            .set_style(button, Style::default().add_modifier(Modifier::REVERSED));
+        // The selection's colours, one block apart from a dialog's filled
+        // default; swapped and reversed so it still shows under `NO_COLOR`.
+        let theme = screen.top_bar.theme;
+        f.buffer_mut().set_style(
+            button,
+            Style::default()
+                .fg(theme.selection_bg)
+                .bg(theme.selection_fg)
+                .add_modifier(Modifier::REVERSED),
+        );
     }
 }
 

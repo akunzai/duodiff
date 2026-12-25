@@ -1982,7 +1982,7 @@ mod tests {
         assert_eq!(app.view_mode(), app::ViewMode::FileDiff);
     }
 
-    /// The button under the pointer is drawn reversed, whole and alone; a row
+    /// The button under the pointer is highlighted, whole and alone; a row
     /// is not a button, and with mouse support off nothing is marked.
     #[tokio::test]
     async fn the_button_under_the_pointer_is_reversed() {
