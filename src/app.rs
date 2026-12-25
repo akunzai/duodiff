@@ -627,6 +627,11 @@ impl App {
         self.apply_config_intent(intent);
     }
 
+    /// Highlight rule `index` in the open exclusion editor, from a click on it.
+    pub(crate) fn click_exclusion(&mut self, index: usize) {
+        self.config.click_exclusion(index);
+    }
+
     fn apply_config_intent(&mut self, intent: ConfigIntent) {
         match intent {
             ConfigIntent::None => {}
@@ -644,6 +649,7 @@ impl App {
     pub(crate) fn open_exclusion_editor(&mut self) {
         self.config
             .open_exclusion_editor(self.settings.saved().global_exclusions.clone());
+        self.guard_clicks();
     }
 
     /// Save `rules` as the global exclusions and close the editor, unless a

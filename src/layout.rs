@@ -813,7 +813,9 @@ pub enum HitTarget {
     /// An index into the Help topic index.
     HelpTopic(usize),
     RepositoryLink,
-    /// A key hint in the footer.
+    /// An index into the exclusion editor's rules, scroll applied; may be past the end.
+    ExclusionRow(usize),
+    /// A key hint in the footer or the exclusion editor.
     Hint(Hint),
 }
 
@@ -834,8 +836,18 @@ pub fn hit_test(screen: &ScreenView<'_>, area: Rect, column: u16, row: u16) -> O
         });
     }
     if let BaseScreenView::Config(config) = &screen.base {
-        if config.exclusion_editor.is_some() {
-            return Some(HitTarget::Modal);
+        if let Some(editor) = &config.exclusion_editor {
+            let layout = exclusion_editor_layout(editor.draft.len(), area);
+            let target = if layout.hint.contains(at) {
+                crate::hints::exclusion_editor(editor.editing, editor.theme)
+                    .at(column - layout.hint.x)
+                    .map(HitTarget::Hint)
+            } else {
+                layout.list.contains(at).then(|| {
+                    HitTarget::ExclusionRow(editor.scroll_offset + usize::from(row - layout.list.y))
+                })
+            };
+            return Some(target.unwrap_or(HitTarget::Modal));
         }
     }
 
@@ -1241,13 +1253,18 @@ mod tests {
     }
 
     #[test]
-    fn the_exclusion_editor_absorbs_every_position() {
+    fn the_exclusion_editor_absorbs_every_position_it_does_not_claim() {
         let mut app = app_on(ViewMode::ConfigMenu);
         app.open_exclusion_editor();
         let screen = crate::view::assemble(&app);
-        for y in 0..AREA.height {
-            for x in [0, 40, 76] {
-                assert_eq!(hit(&screen, Position::new(x, y)), Some(HitTarget::Modal));
+        let rules = app.config().exclusion_editor().unwrap().draft().len();
+        let layout = exclusion_editor_layout(rules, AREA);
+        for at in AREA.positions() {
+            let target = hit(&screen, at);
+            if layout.list.contains(at) {
+                assert!(matches!(target, Some(HitTarget::ExclusionRow(_))));
+            } else if !layout.hint.contains(at) {
+                assert_eq!(target, Some(HitTarget::Modal), "{at:?}");
             }
         }
     }

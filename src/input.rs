@@ -387,12 +387,9 @@ where
         return Ok(());
     }
 
-    // Confirm and the exclusion editor capture the mouse as handle_key
-    // captures keys: only the Confirm close button and choices act.
-    if matches!(
-        hit,
-        Some(HitTarget::Modal | HitTarget::ConfirmClose | HitTarget::ConfirmChoice(_))
-    ) {
+    // Confirm captures the mouse as handle_key captures keys: only its close
+    // button and choices act.
+    if app.confirm_modal().is_some() {
         let left_click = mouse.kind == MouseEventKind::Down(crossterm::event::MouseButton::Left);
         let chosen = match hit {
             Some(HitTarget::ConfirmClose) => Some(app::ConfirmAction::Cancel),
@@ -409,6 +406,29 @@ where
                 terminal,
             )?;
             present_command_outcome(app, outcome);
+        }
+        return Ok(());
+    }
+
+    // So does the exclusion editor, whose hints press the keys they name. The
+    // wheel moves between rules, but leaves alone one being typed.
+    if let Some(editor) = app.config().exclusion_editor() {
+        let step = |code| KeyEvent::new(code, crossterm::event::KeyModifiers::NONE);
+        match mouse.kind {
+            MouseEventKind::ScrollDown if !editor.editing() => {
+                app.exclusion_editor_key(step(KeyCode::Down));
+            }
+            MouseEventKind::ScrollUp if !editor.editing() => {
+                app.exclusion_editor_key(step(KeyCode::Up));
+            }
+            MouseEventKind::Down(crossterm::event::MouseButton::Left) if !app.click_guarded() => {
+                match hit {
+                    Some(HitTarget::Hint(Hint::Press(key))) => app.exclusion_editor_key(key),
+                    Some(HitTarget::ExclusionRow(idx)) => app.click_exclusion(idx),
+                    _ => {}
+                }
+            }
+            _ => {}
         }
         return Ok(());
     }
@@ -482,6 +502,7 @@ where
                 | HitTarget::Modal
                 | HitTarget::ConfirmClose
                 | HitTarget::ConfirmChoice(_)
+                | HitTarget::ExclusionRow(_)
                 | HitTarget::Loading,
             )
             | None => {}
@@ -1858,6 +1879,58 @@ mod tests {
         assert_eq!(app.view_mode(), app::ViewMode::FileDiff);
     }
 
+    /// The exclusion editor's hints, rules, and the wheel drive its draft.
+    #[tokio::test]
+    async fn the_exclusion_editor_answers_the_mouse() {
+        let mut app = App::new("/left".into(), "/right".into());
+        app.open_config();
+        app.open_exclusion_editor();
+        let (mut terminal, mut commands) = click_fixture();
+        let editor = |app: &App| app.config().exclusion_editor().unwrap().clone();
+        let rules = editor(&app).draft().to_vec();
+        assert!(rules.len() > 2);
+
+        click_text("d −", &mut app, &mut terminal, &mut commands).await;
+        assert_eq!(editor(&app).draft(), rules, "the rest of a double-click");
+        app.lift_click_guard();
+
+        click_text(&rules[2], &mut app, &mut terminal, &mut commands).await;
+        assert_eq!(editor(&app).selected_idx(), 2);
+        click_text("K ↕", &mut app, &mut terminal, &mut commands).await;
+        assert_eq!(editor(&app).draft()[1], rules[2]);
+        click_text("J/", &mut app, &mut terminal, &mut commands).await;
+        assert_eq!(editor(&app).draft(), rules);
+        click_text("d −", &mut app, &mut terminal, &mut commands).await;
+        assert_eq!(editor(&app).draft().len(), rules.len() - 1);
+
+        let wheel = MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 0,
+            row: 0,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        handle_mouse_with_commands(wheel, &mut app, &mut terminal, &mut commands)
+            .await
+            .unwrap();
+        assert_eq!(editor(&app).selected_idx(), 1);
+
+        // A rule being typed keeps the highlight until it is finished.
+        click_text("a +", &mut app, &mut terminal, &mut commands).await;
+        assert!(editor(&app).editing());
+        let typing = editor(&app).selected_idx();
+        click_text(&rules[0], &mut app, &mut terminal, &mut commands).await;
+        handle_mouse_with_commands(wheel, &mut app, &mut terminal, &mut commands)
+            .await
+            .unwrap();
+        assert_eq!(editor(&app).selected_idx(), typing);
+        click_text("Esc  abort", &mut app, &mut terminal, &mut commands).await;
+        assert!(!editor(&app).editing());
+
+        click_text("Esc   ", &mut app, &mut terminal, &mut commands).await;
+        assert!(app.config().exclusion_editor().is_none());
+        assert_eq!(app.view_mode(), app::ViewMode::ConfigMenu);
+    }
+
     #[tokio::test]
     async fn test_exclusion_editor_captures_every_mouse_event() {
         use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
@@ -1869,11 +1942,13 @@ mod tests {
         let mut app = App::new(PathBuf::from("left"), PathBuf::from("right"));
         app.open_config();
         app.open_exclusion_editor();
+        app.lift_click_guard();
         let settings = app.settings().saved().clone();
         let (tx, _rx) = tokio::sync::mpsc::channel(8);
 
         // Every row, including the top bar links and the Config close button,
         // with every button: none may reach the Config screen under the editor.
+        // The columns miss the editor's own `Esc` and `^s` hints.
         for row in 0..24 {
             for column in [2, 10, 40, 66, 76] {
                 for kind in [

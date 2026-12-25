@@ -145,7 +145,7 @@ Settings are saved to `~/.config/duodiff/config.toml` only when you change a val
 
 **Scan mode** stays editable when Config is opened from the File Diff view; changing it re-scans the tree in the background without closing the diff. When a command-line flag — `--scan-mode`, `--no-mouse`, `--gitignore`, or `--no-gitignore` — holds a value other than the saved one, its row shows the value in effect and is annotated `session override; saved default: …`. Changing the row replaces the flag for the rest of the session and saves the new value, which removes the annotation.
 
-In **Global exclusions**, `a` adds, `Enter` edits, `d` deletes, `r` restores the built-in defaults into the draft (still requires `Ctrl+s`), `J`/`K` reorder, `Ctrl+s` validates, saves, and starts one re-scan, while `Esc` cancels the entire editing session without saving or scanning. The list grows with the terminal and scrolls so the highlighted rule stays visible. The Config screen shows the per-root `.gitignore`/`.duodiffignore` sources and CLI rule count as read-only provenance.
+In **Global exclusions**, `a` adds, `Enter` edits, `d` deletes, `r` restores the built-in defaults into the draft (still requires `Ctrl+s`), `J`/`K` reorder, `Ctrl+s` validates, saves, and starts one re-scan, while `Esc` cancels the entire editing session without saving or scanning. The list grows with the terminal and scrolls so the highlighted rule stays visible. The mouse works here too: click a rule to highlight it, scroll to move between rules, and click a key hint to press it. The Config screen shows the per-root `.gitignore`/`.duodiffignore` sources and CLI rule count as read-only provenance.
 
 ---
 

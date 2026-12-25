@@ -5,6 +5,7 @@
 //! painted.
 
 use crate::commands::Command;
+use crate::theme::Theme;
 use crate::ui::{spinner_char, text_input_spans};
 use crate::view::{FooterRow, FooterView};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -219,6 +220,40 @@ pub fn footer_row<'a>(row: &FooterRow<'a>, view: &FooterView<'a>, width: usize) 
         | FooterRow::Summary(_)
         | FooterRow::Scanning { .. }
         | FooterRow::Update { .. } => {}
+    }
+    line
+}
+
+/// The exclusion editor's keys, for its rule list or for the rule being typed.
+pub fn exclusion_editor(editing: bool, theme: Theme) -> HintLine<'static> {
+    let hints: &[(&'static str, &'static str, Hint)] = if editing {
+        &[
+            ("⏎", "  confirm", Hint::press(KeyCode::Enter)),
+            ("Esc", "  abort", Hint::press(KeyCode::Esc)),
+        ]
+    } else {
+        &[
+            ("a", " +", Hint::press(KeyCode::Char('a'))),
+            ("⏎", " ✎", Hint::press(KeyCode::Enter)),
+            ("d", " −", Hint::press(KeyCode::Char('d'))),
+            ("r", " ↺", Hint::press(KeyCode::Char('r'))),
+            ("J", "", Hint::press(KeyCode::Char('J'))),
+            ("K", " ↕", Hint::press(KeyCode::Char('K'))),
+            ("^s", " ✓", Hint::ctrl('s')),
+            ("Esc", "", Hint::press(KeyCode::Esc)),
+        ]
+    };
+    let key_style = Style::default().fg(theme.accent).bold();
+    let mut line = HintLine::default();
+    for (i, (key, label, hint)) in hints.iter().enumerate() {
+        match *key {
+            _ if i == 0 => {}
+            // `J` and `K` share one label but are two buttons.
+            "K" => line.text(Span::styled("/", key_style)),
+            _ => line.text("  ·  "),
+        }
+        line.hint(Span::styled(*key, key_style), *hint);
+        line.hint(*label, *hint);
     }
     line
 }
