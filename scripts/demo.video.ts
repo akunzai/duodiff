@@ -89,6 +89,7 @@ export default defineVideo(
     theme: "dracula",
     cols: 100,
     rows: 30,
+    scale: 2,
     fps: 18,
     typingSpeed: 48,
     maxPause: "1.5s",
