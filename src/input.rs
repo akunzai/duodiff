@@ -1,5 +1,6 @@
 //! Keyboard and mouse input routing for the TUI event loop.
 use crate::app::{self, App, Overlay};
+use crate::clicks::Click;
 #[cfg(test)]
 use crate::event::AppEvent;
 use crate::hints::Hint;
@@ -421,21 +422,26 @@ where
 {
     app.move_pointer(ratatui::layout::Position::new(mouse.column, mouse.row));
     if mouse.kind != MouseEventKind::Down(crossterm::event::MouseButton::Left) {
-        return dispatch_mouse(mouse, app, terminal, commands).await;
+        return dispatch_mouse(mouse, false, app, terminal, commands).await;
     }
-    if app.click_guarded() {
-        return Ok(());
-    }
-    let before = (click_surface(app), target_under(mouse, app, terminal));
-    dispatch_mouse(mouse, app, terminal, commands).await?;
+    let hit = target_under(mouse, app, terminal);
+    let double = match app.read_click(hit) {
+        Click::Ignored => return Ok(()),
+        click => click == Click::Double,
+    };
+    let before = (click_surface(app), hit);
+    dispatch_mouse(mouse, double, app, terminal, commands).await?;
     if (click_surface(app), target_under(mouse, app, terminal)) != before {
         app.guard_clicks();
     }
     Ok(())
 }
 
+/// Route a mouse event to what is under it. `double` marks a left click that
+/// completes a double-click there.
 async fn dispatch_mouse<B: ratatui::backend::Backend>(
     mouse: MouseEvent,
+    double: bool,
     app: &mut App,
     terminal: &mut Terminal<B>,
     commands: &mut crate::commands::Commands,
@@ -536,32 +542,27 @@ where
                 if app.view_mode() == app::ViewMode::DirectoryTree {
                     app.focus_inline_panel();
                 }
-                if let Some(hunk) = app.diff_mut().select_hunk_at(line) {
-                    if app.note_hunk_click(side, hunk) {
-                        let command = match side {
-                            Side::Left => crate::commands::Command::StageLeftToRight,
-                            Side::Right => crate::commands::Command::StageRightToLeft,
-                        };
-                        run_command(command, app, terminal, commands)?;
-                        // Another block may be under the pointer now.
-                        app.guard_clicks();
-                    }
+                app.diff_mut().select_hunk_at(line);
+                if double && app.diff().hunk_at(line).is_some() {
+                    let command = match side {
+                        Side::Left => crate::commands::Command::StageLeftToRight,
+                        Side::Right => crate::commands::Command::StageRightToLeft,
+                    };
+                    run_command(command, app, terminal, commands)?;
+                    // Another block may be under the pointer now.
+                    app.guard_clicks();
                 }
             }
             // The second click of a double-click would only undo the first.
             Some(HitTarget::TreeMarker(idx)) => {
                 app.leave_inline_panel();
-                if app.directory_tree_mut().select_row_at(idx)
-                    && !app.directory_tree_mut().note_click(idx, true)
-                {
+                if app.directory_tree_mut().select_row_at(idx) && !double {
                     toggle_selected_directory(app, terminal, commands)?;
                 }
             }
             Some(HitTarget::TreeRow(idx)) => {
                 app.leave_inline_panel();
-                if app.directory_tree_mut().select_row_at(idx)
-                    && app.directory_tree_mut().note_click(idx, false)
-                {
+                if app.directory_tree_mut().select_row_at(idx) && double {
                     let row = app.selected_row().unwrap();
                     let command = if !row.is_dir() {
                         crate::commands::Command::BuiltinDiff
@@ -573,8 +574,11 @@ where
                     run_command(command, app, terminal, commands)?;
                 }
             }
+            // As with a marker, the second click would undo the first.
             Some(HitTarget::ConfigRow(idx)) => {
-                app.config_gesture(app::ConfigGesture::Click(idx));
+                if !double {
+                    app.config_gesture(app::ConfigGesture::Click(idx));
+                }
             }
             Some(HitTarget::HelpTopic(idx)) => {
                 app.help_mut().select_topic_by_index(idx);
@@ -1799,7 +1803,7 @@ mod tests {
         terminal: &mut Terminal<ratatui::backend::TestBackend>,
         commands: &mut crate::commands::Commands,
     ) {
-        app.lift_click_guard();
+        app.settle_clicks();
         press_at(find_text(text, app, terminal), app, terminal, commands).await;
     }
 
@@ -1810,7 +1814,7 @@ mod tests {
         terminal: &mut Terminal<ratatui::backend::TestBackend>,
         commands: &mut crate::commands::Commands,
     ) {
-        app.lift_click_guard();
+        app.settle_clicks();
         let at = find_text(text, app, terminal);
         for _ in 0..2 {
             press_at(at, app, terminal, commands).await;
@@ -2019,9 +2023,22 @@ mod tests {
         double_click_text("▾ ", &mut app, &mut terminal, &mut commands).await;
         let collapsed = listed(&app);
         assert!(collapsed.len() < all.len(), "{collapsed:?}");
-        app.directory_tree_mut().forget_click();
+        app.settle_clicks();
         press_at(marker, &mut app, &mut terminal, &mut commands).await;
         assert_eq!(listed(&app), all);
+    }
+
+    /// A double-click on a Config setting changes it once, like a click.
+    #[tokio::test]
+    async fn double_clicking_a_config_setting_changes_it_once() {
+        let mut app = App::new("/left".into(), "/right".into());
+        app.open_config();
+        let (mut terminal, mut commands) = click_fixture();
+        let before = app.settings().saved().check_updates;
+        double_click_text("Check for updates", &mut app, &mut terminal, &mut commands).await;
+        assert_eq!(app.settings().saved().check_updates, !before);
+        click_text("Check for updates", &mut app, &mut terminal, &mut commands).await;
+        assert_eq!(app.settings().saved().check_updates, before);
     }
 
     /// The footer offers what the selected row can do, and runs it.
@@ -2265,8 +2282,7 @@ mod tests {
                 click_text(text, &mut app, &mut terminal, &mut commands).await;
                 assert!(!app.diff().is_dirty(), "one click only picks");
                 assert_eq!(app.diff().cursor_line(), 2, "the cursor follows");
-                app.lift_click_guard();
-                click_text(text, &mut app, &mut terminal, &mut commands).await;
+                double_click_text(text, &mut app, &mut terminal, &mut commands).await;
                 assert_eq!(
                     app.diff().buffer(side).lines,
                     staged,
@@ -2275,14 +2291,6 @@ mod tests {
                 assert!(app.confirm_modal().is_none(), "nothing is saved yet");
             }
         }
-
-        // Two blocks clicked in quick succession are two picks.
-        let mut app = App::new(left.path().into(), right.path().into());
-        assert!(!app.note_hunk_click(Side::Left, 0));
-        assert!(!app.note_hunk_click(Side::Left, 2));
-        assert!(!app.note_hunk_click(Side::Right, 2));
-        assert!(app.note_hunk_click(Side::Right, 2));
-        assert!(!app.note_hunk_click(Side::Right, 2), "a third starts over");
     }
 
     /// Clicking a change block, on the Screen or in the Inline panel, makes it
@@ -2493,7 +2501,7 @@ mod tests {
         let mut app = App::new(PathBuf::from("left"), PathBuf::from("right"));
         app.open_config();
         app.open_exclusion_editor();
-        app.lift_click_guard();
+        app.settle_clicks();
         let settings = app.settings().saved().clone();
         let (tx, _rx) = tokio::sync::mpsc::channel(8);
 
@@ -2808,7 +2816,7 @@ mod tests {
             Rect::new(0, 0, 80, 24),
         );
         // The dialogs above were only just on screen.
-        app.lift_click_guard();
+        app.settle_clicks();
         handle_mouse(
             MouseEvent {
                 kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),

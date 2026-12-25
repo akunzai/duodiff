@@ -580,17 +580,23 @@ impl FileDiffState {
 
     /// Put the cursor on the change hunk painted `line` lines below the top of
     /// the panes, without scrolling, so `[`/`]` stage it and `N`/`P` move on
-    /// from it, and return its first row. A line outside every hunk changes
-    /// nothing.
-    pub(crate) fn select_hunk_at(&mut self, line: usize) -> Option<usize> {
+    /// from it. A line outside every hunk changes nothing.
+    pub(crate) fn select_hunk_at(&mut self, line: usize) {
+        if let Some(hunk) = self.hunk_at(line) {
+            self.nav_row = Some(hunk);
+        }
+    }
+
+    /// The first row of the change hunk painted `line` lines below the top of
+    /// the panes.
+    pub(crate) fn hunk_at(&self, line: usize) -> Option<usize> {
         let physical = self.scroll + line;
         if physical >= self.index.physical_rows() {
             return None;
         }
         let row = self.index.row_at(physical);
         let hunk = self.index.hunks().iter().find(|hunk| hunk.contains(&row))?;
-        self.nav_row = Some(hunk.start);
-        self.nav_row
+        Some(hunk.start)
     }
 
     /// Set the vertical scroll offset directly, for tests to seed a position.

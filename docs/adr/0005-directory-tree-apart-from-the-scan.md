@@ -19,9 +19,10 @@ to snapshot and restore it; #338 was that restore missing a case.
 ## Decision
 
 - `DirectoryTreeState` owns the Directory Tree (`GLOSSARY.md`): the aligned
-  tree, the user's expand state, the rows, the filter, the cursor, double-click
-  detection, and the list's visible height. Every mutating method leaves them
-  consistent before it returns.
+  tree, the user's expand state, the rows, the filter, the cursor, and the
+  list's visible height. Every mutating method leaves them consistent before it
+  returns. (Double-click detection was here too, until File Diff and Config
+  needed the same rule; `src/clicks.rs` now times every click.)
 - Expand state is the user's, keyed by path in the Directory Tree. The scan's
   `AlignedNode` carries only `expanded_by_default` — open for a directory on
   both sides, closed for a one-sided directory and everything below it — which a directory takes the

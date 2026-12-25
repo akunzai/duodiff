@@ -192,6 +192,7 @@ no `--mouse` flag; turn it on in the Config screen instead).
 | --- | --- |
 | **Left Click** | Select the clicked row, or press the button under the pointer: a key hint in the footer (which offers what the selected row can do), a confirm dialog's choice, `[x]`, or a top bar link. |
 | **Left Click on `▸` / `▾`** | Expand or collapse that directory. |
+| **Left Click on a Config row** | Select or toggle that setting. A double-click counts once. |
 | **Left Click on a change block** | Make it the active block, marked `►`, that `[` / `]` stage, in File Diff or the inline File Diff panel. `N` / `P` move on from it. |
 | **Double Click on a change block** | Take the side you click: stage that side's version of the block over the other side. Like `[` / `]`, it writes nothing until you save, and `u` undoes it. |
 | **Hover** | The button under the pointer is highlighted like a selected row. |

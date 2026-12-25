@@ -27,8 +27,10 @@ use inline_file_diff::InlineFileDiffPanel;
 pub(crate) use inline_file_diff::{Follow, InlineFileDiffState, Obstacle};
 pub use palette::PaletteState;
 
+use crate::clicks::{Click, Clicks, Place};
 use crate::diff::{AlignedNode, FileInfo};
 use crate::ignore::IgnoreMatcher;
+use crate::layout::HitTarget;
 use crate::side::{Pair, Side};
 #[cfg(test)]
 use ratatui::layout::Rect;
@@ -126,9 +128,6 @@ struct Root {
     ignore: IgnoreMatcher,
 }
 
-/// Two clicks closer together than this are one double-click.
-pub(crate) const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
-
 /// How long the user must stop typing before a key answers a question that
 /// interrupted them.
 const TYPING_PAUSE: std::time::Duration = std::time::Duration::from_millis(400);
@@ -155,12 +154,9 @@ pub struct App {
     config: ConfigState,
     palette: PaletteState,
     confirm_modal: Option<ConfirmModal>,
-    /// When [`App::guard_clicks`] was last called.
-    clicks_guarded_at: Option<Instant>,
+    clicks: Clicks,
     /// When a question last interrupted the user, or a key it ignored came in.
     keys_guarded_at: Option<Instant>,
-    /// The side and first row of the change block last clicked, and when.
-    last_hunk_click: Option<(Side, usize, Instant)>,
     /// The cell the mouse was last over, `None` until it moves.
     pointer: Option<ratatui::layout::Position>,
     /// Transient status toast: (message, is_error, created_at)
@@ -230,9 +226,8 @@ impl App {
             config: ConfigState::default(),
             palette: PaletteState::default(),
             confirm_modal: None,
-            clicks_guarded_at: None,
+            clicks: Clicks::default(),
             keys_guarded_at: None,
-            last_hunk_click: None,
             pointer: None,
             status_message,
             directory_tree: DirectoryTreeState::default(),
@@ -1168,23 +1163,21 @@ impl App {
         self.guard_clicks();
     }
 
-    /// Ignore left clicks for a moment, so the second half of a double-click
-    /// cannot press what the first half, or a new dialog, put under it.
-    pub(crate) fn guard_clicks(&mut self) {
-        self.clicks_guarded_at = Some(Instant::now());
+    /// Read a left click on `hit` as single, double, or not aimed at it.
+    pub(crate) fn read_click(&mut self, hit: Option<HitTarget>) -> Click {
+        let place = hit.map(|target| match target {
+            HitTarget::DiffLine(side, line) => self
+                .diff()
+                .hunk_at(line)
+                .map_or(Place::Target(target), |hunk| Place::ChangeBlock(side, hunk)),
+            _ => Place::Target(target),
+        });
+        self.clicks.read(place, Instant::now())
     }
 
-    /// Record a click on `side` of the change block starting at row `hunk`;
-    /// `true` when it makes a double-click there.
-    pub(crate) fn note_hunk_click(&mut self, side: Side, hunk: usize) -> bool {
-        let double = self
-            .last_hunk_click
-            .take()
-            .is_some_and(|(s, h, at)| (s, h) == (side, hunk) && at.elapsed() < DOUBLE_CLICK);
-        if !double {
-            self.last_hunk_click = Some((side, hunk, Instant::now()));
-        }
-        double
+    /// Something else came under the pointer; see [`Clicks::screen_changed`].
+    pub(crate) fn guard_clicks(&mut self) {
+        self.clicks.screen_changed(Instant::now());
     }
 
     /// Follow the mouse, so the frame can mark the button under it.
@@ -1195,12 +1188,6 @@ impl App {
     /// The cell the mouse is over, while mouse support is on.
     pub(crate) fn pointer(&self) -> Option<ratatui::layout::Position> {
         self.pointer.filter(|_| self.settings.mouse())
-    }
-
-    /// Whether what is on screen is too new for a click to have been aimed at it.
-    pub(crate) fn click_guarded(&self) -> bool {
-        self.clicks_guarded_at
-            .is_some_and(|at| at.elapsed() < DOUBLE_CLICK)
     }
 
     /// Keep keys from answering a question the user did not ask for until they
@@ -1228,10 +1215,10 @@ impl App {
         self.keys_guarded_at = None;
     }
 
-    /// Let clicks through at once, for tests that do not wait out the guard.
+    /// Let the next click stand alone, for tests that do not wait it out.
     #[cfg(test)]
-    pub(crate) fn lift_click_guard(&mut self) {
-        self.clicks_guarded_at = None;
+    pub(crate) fn settle_clicks(&mut self) {
+        self.clicks = Clicks::default();
     }
 
     /// Open a yes/no confirmation with a single body line, for tests that need

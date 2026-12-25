@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 pub mod app;
+pub mod clicks;
 pub mod commands;
 pub mod diff;
 pub mod diff_tool;
