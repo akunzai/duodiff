@@ -336,7 +336,9 @@ Actions
             ),
         )),
         HelpTopic::Mouse => text_lines(
-            "  Left Click     select the clicked row
+            "  Left Click     select the clicked row, or press a footer key hint,
+                 a dialog's choice, [x], or a top bar link
+  Hover          the button under the pointer is drawn reversed
   Right Click    select a row and open the Command Palette
   Double Click   open diff view for a file, or expand/collapse a directory
   Scroll         scroll the directory tree, diff lines, Config screen, Help

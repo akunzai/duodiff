@@ -48,6 +48,10 @@ content, and a footer. Hints live on borders and in the footer, never as a
 separate legend block. A screen's contextual title states the keys that apply to
 the current row, and drops units from the right as the terminal narrows.
 
+A key hint in the footer or in a modal is also a button: clicking it does what
+its key does, and it is drawn reversed under the pointer. Build it in
+`src/hints.rs` so what is painted is what is clicked.
+
 Modals capture all input while open. A confirm dialog leads with one emphasized
 sentence naming the consequence, then the paths it applies to, then the ways
 out. Every choice is a chip carrying its own key, the default choice is drawn

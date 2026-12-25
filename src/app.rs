@@ -154,6 +154,8 @@ pub struct App {
     /// When a click could last have put something clickable under the pointer;
     /// see [`App::click_guarded`].
     popup_shown_at: Option<Instant>,
+    /// The cell the mouse was last over, `None` until it moves.
+    pointer: Option<ratatui::layout::Position>,
     /// Transient status toast: (message, is_error, created_at)
     status_message: Option<(String, bool, Instant)>,
     directory_tree: DirectoryTreeState,
@@ -222,6 +224,7 @@ impl App {
             palette: PaletteState::default(),
             confirm_modal: None,
             popup_shown_at: None,
+            pointer: None,
             status_message,
             directory_tree: DirectoryTreeState::default(),
             // A session starts on the left pane.
@@ -1170,6 +1173,16 @@ impl App {
     /// of a double-click cannot press a button that appeared under it.
     pub(crate) fn guard_clicks(&mut self) {
         self.popup_shown_at = Some(Instant::now());
+    }
+
+    /// Follow the mouse, so the frame can mark the button under it.
+    pub(crate) fn move_pointer(&mut self, at: ratatui::layout::Position) {
+        self.pointer = Some(at);
+    }
+
+    /// The cell the mouse is over, while mouse support is on.
+    pub(crate) fn pointer(&self) -> Option<ratatui::layout::Position> {
+        self.pointer.filter(|_| self.settings.mouse())
     }
 
     /// Whether a popup is too new for a click on it to have been aimed at it.

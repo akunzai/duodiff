@@ -360,6 +360,8 @@ where
 {
     use crate::layout::HitTarget;
 
+    app.move_pointer(ratatui::layout::Position::new(mouse.column, mouse.row));
+
     // Only presses and the wheel act; motion, drags, and releases arrive on
     // every pointer move, so they return before assembling a frame.
     if !matches!(
@@ -1877,6 +1879,64 @@ mod tests {
         click_text("back", &mut app, &mut terminal, &mut commands).await;
         assert!(app.confirm_modal().is_some(), "staged edits ask first");
         assert_eq!(app.view_mode(), app::ViewMode::FileDiff);
+    }
+
+    /// The button under the pointer is drawn reversed, whole and alone; a row
+    /// is not a button, and with mouse support off nothing is marked.
+    #[tokio::test]
+    async fn the_button_under_the_pointer_is_reversed() {
+        let mut app = App::new("/left".into(), "/right".into());
+        app.directory_tree_mut()
+            .set_flat_rows(vec![crate::test_support::flat_row("a.txt")]);
+        app.apply_filter();
+        let (mut terminal, mut commands) = click_fixture();
+        let area: ratatui::layout::Rect = terminal.size().unwrap().into();
+        async fn reversed_at(
+            column: u16,
+            row: u16,
+            app: &mut App,
+            terminal: &mut Terminal<ratatui::backend::TestBackend>,
+            commands: &mut crate::commands::Commands,
+        ) -> String {
+            let moved = MouseEvent {
+                kind: MouseEventKind::Moved,
+                column,
+                row,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            };
+            handle_mouse_with_commands(moved, app, terminal, commands)
+                .await
+                .unwrap();
+            let area = terminal.size().unwrap().into();
+            crate::view::prepare_frame(app, area);
+            let screen = crate::view::assemble(app);
+            terminal.draw(|f| crate::ui::draw(f, &screen)).unwrap();
+            let buffer = terminal.backend().buffer();
+            area.positions()
+                .filter(|at| {
+                    buffer[*at]
+                        .modifier
+                        .contains(ratatui::style::Modifier::REVERSED)
+                })
+                .map(|at| buffer[at].symbol())
+                .collect()
+        }
+
+        let footer = area.height - 1;
+        assert_eq!(
+            reversed_at(6, footer, &mut app, &mut terminal, &mut commands).await,
+            " ; or Ctrl+p Command Palette"
+        );
+        assert_eq!(
+            reversed_at(3, 2, &mut app, &mut terminal, &mut commands).await,
+            "",
+            "a tree row is not a button"
+        );
+
+        reversed_at(6, footer, &mut app, &mut terminal, &mut commands).await;
+        app.change_setting(crate::settings::SettingChange::Mouse(false));
+        crate::view::prepare_frame(&mut app, area);
+        assert_eq!(crate::view::assemble(&app).pointer, None);
     }
 
     /// The exclusion editor's hints, rules, and the wheel drive its draft.

@@ -190,7 +190,8 @@ no `--mouse` flag; turn it on in the Config screen instead).
 
 | Action | Description |
 | --- | --- |
-| **Left Click** | Select the clicked row. |
+| **Left Click** | Select the clicked row, or press the button under the pointer: a key hint in the footer, a confirm dialog's choice, `[x]`, or a top bar link. |
+| **Hover** | The button under the pointer is drawn reversed. |
 | **Right Click** | Select the pointed row (Directory Tree) and open the Command Palette. |
 | **Double Click** | Open diff view for files, or expand/collapse directory folders. |
 | **Mouse Scroll** | Synchronously scroll directory trees or diff lines. Also scrolls the Config screen, Help topic body/index, and the unified menu/palette list; scrolling over the Config screen's **Diff context** row adjusts its value instead of moving the selection. |

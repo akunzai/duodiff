@@ -254,6 +254,14 @@ pub fn draw(f: &mut Frame, screen: &crate::view::ScreenView<'_>) {
     if let Some(palette) = &screen.palette {
         draw_palette_content(f, palette, f.area());
     }
+
+    if let Some(button) = screen
+        .pointer
+        .and_then(|at| crate::layout::button_at(screen, f.area(), at))
+    {
+        f.buffer_mut()
+            .set_style(button, Style::default().add_modifier(Modifier::REVERSED));
+    }
 }
 
 /// Paint a screen's footer: one line for each row its view lists, so the

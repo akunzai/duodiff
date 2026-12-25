@@ -966,6 +966,28 @@ pub fn hit_test(screen: &ScreenView<'_>, area: Rect, column: u16, row: u16) -> O
     }
 }
 
+/// The cells of the button painted at `at`: the key hint, dialog choice, close
+/// button, or link a click there would press. List rows are not buttons.
+pub fn button_at(screen: &ScreenView<'_>, area: Rect, at: Position) -> Option<Rect> {
+    let target = hit_test(screen, area, at.x, at.y).filter(|target| {
+        matches!(
+            target,
+            HitTarget::ConfirmClose
+                | HitTarget::ConfirmChoice(_)
+                | HitTarget::TopBarLink(_)
+                | HitTarget::PaletteClose
+                | HitTarget::ScreenClose
+                | HitTarget::Hint(_)
+        )
+    })?;
+    // A button is one unbroken run of cells on one row, so walk out to its
+    // ends rather than have every target carry its own rect.
+    let same = |x: &u16| hit_test(screen, area, *x, at.y) == Some(target);
+    let left = (area.x..at.x).rev().take_while(same).last().unwrap_or(at.x);
+    let right = (at.x..area.right()).take_while(same).last().unwrap_or(at.x);
+    Some(Rect::new(left, at.y, right - left + 1, 1))
+}
+
 fn close_button_contains(area: Rect, at: Position) -> bool {
     close_button_rect(area).is_some_and(|button| button.contains(at))
 }
