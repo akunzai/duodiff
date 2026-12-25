@@ -21,8 +21,15 @@ allowed screen preparation, geometry, and painting to drift.
   View seam. Stable types from independent modules may pass through directly.
 - Large tree and diff collections remain borrowed; assembly must not clone data in
   proportion to their size.
-- Base screens aggregate their narrow content/footer DTOs. Confirm and Command
-  Palette remain orthogonal overlays; the exclusion editor belongs to Config.
+- Base screens aggregate their narrow content/footer DTOs. The exclusion editor
+  belongs to Config; Confirm, Command Palette, and loading progress share one
+  popup slot.
+- Only one Overlay (`GLOSSARY.md`) is open at a time, and `App::overlay` says
+  which. View assembly, hit testing, keys, and the mouse follow that answer
+  instead of each keeping an order. Confirm and Command Palette were
+  orthogonal DTOs until the painter and the input handlers disagreed on which
+  was on top, and a confirmation hidden under the palette took its keys
+  (#491). A confirmation closes the palette it interrupts.
 
 ## Consequences
 

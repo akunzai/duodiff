@@ -195,7 +195,7 @@ no `--mouse` flag; turn it on in the Config screen instead).
 | **Left Click on a change block** | Make it the active block, marked `►`, that `[` / `]` stage, in File Diff or the inline File Diff panel. `N` / `P` move on from it. |
 | **Double Click on a change block** | Take the side you click: stage that side's version of the block over the other side. Like `[` / `]`, it writes nothing until you save, and `u` undoes it. |
 | **Hover** | The button under the pointer is highlighted like a selected row. |
-| **Right Click** | Select the pointed row (Directory Tree) and open the Command Palette. |
+| **Right Click** | Select the pointed row (Directory Tree) and open the Command Palette. If the inline File Diff panel holds staged changes for another file, duodiff asks about those instead. |
 | **Double Click** | Open diff view for files, or expand/collapse directory folders. |
 | **Mouse Scroll** | Synchronously scroll directory trees or diff lines. Also scrolls the Config screen, Help topic body/index, and the unified menu/palette list; scrolling over the Config screen's **Diff context** row adjusts its value instead of moving the selection. |
 
