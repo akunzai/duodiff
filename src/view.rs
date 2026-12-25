@@ -830,7 +830,7 @@ pub(crate) fn tree(app: &App) -> TreeScreenView<'_> {
             right_root: app.right_path(),
             focused_side: (!app.inline_panel_focused()).then(|| app.active_side()),
             theme: app.settings().theme(),
-            is_filter_active: !filter.pattern().is_empty() || filter.diffs_only(),
+            is_filter_active: filter.is_filtering(),
         },
         layout_inputs: tree_layout_inputs_for(app, &footer),
         footer,
@@ -1025,7 +1025,7 @@ fn tree_actions(app: &App) -> Vec<(Command, &'static str)> {
     }
     // A filtered list is flat, with no row to expand, and its own footer row
     // already names the key that edits the filter.
-    let unfiltered = tree.pattern().is_empty() && !tree.diffs_only();
+    let unfiltered = !tree.is_filtering();
     let mut actions = vec![(Command::BuiltinDiff, "Diff")];
     if unfiltered {
         actions.push(match app.selected_row() {
@@ -1062,7 +1062,7 @@ pub(crate) fn tree_footer_rows(app: &App) -> Vec<FooterRow<'_>> {
             input: tree.input(),
             diffs_only: tree.editing_diffs_only(),
         });
-    } else if !tree.pattern().is_empty() || tree.editing_diffs_only() {
+    } else if tree.is_filtering() {
         rows.push(FooterRow::Filter {
             pattern: tree.pattern(),
             diffs_only: tree.editing_diffs_only(),

@@ -1,6 +1,6 @@
 //! Canonical Command inventory, availability, execution, and outcomes.
 
-use crate::app::{self, App, ViewMode};
+use crate::app::{self, App, Obstacle, ViewMode};
 use crate::event::AppEvent;
 use crate::side::Side;
 use crate::terminal::dispatch_key_outcome;
@@ -773,19 +773,15 @@ fn editor_availability(app: &App, unavailable: &str) -> Availability {
 /// Whether the inline File Diff panel can take focus, naming the one thing in
 /// the way.
 fn inline_panel_focus_availability(app: &App) -> Availability {
-    if !app.inline_file_diff_enabled() {
-        Availability::Refused("the inline File Diff panel is hidden — show it first".into())
-    } else if app.selected_row().is_none_or(|row| row.is_dir()) {
-        Availability::Refused(
-            "the inline File Diff panel has nothing to show — select a file".into(),
-        )
-    } else if !app.inline_panel_shown() {
-        Availability::Refused(
-            "the inline File Diff panel does not fit — the terminal is too short".into(),
-        )
-    } else {
-        Availability::ready()
-    }
+    let reason = match app.inline_panel_obstacle() {
+        None => return Availability::ready(),
+        Some(Obstacle::Disabled) => "the inline File Diff panel is hidden — show it first",
+        Some(Obstacle::NoFile) => "the inline File Diff panel has nothing to show — select a file",
+        Some(Obstacle::NoRoom) => {
+            "the inline File Diff panel does not fit — the terminal is too short"
+        }
+    };
+    Availability::Refused(reason.into())
 }
 
 /// Whether a change block can be staged into one side, and why not: there must
@@ -946,7 +942,7 @@ fn listed_on(
     };
     let is_dir = row.is_some_and(|r| r.is_dir());
     let tree = app.directory_tree();
-    let unfiltered = tree.pattern().is_empty() && !tree.diffs_only();
+    let unfiltered = !tree.is_filtering();
     let no_differences = if unfiltered {
         "the two trees have no differences"
     } else {
