@@ -2610,17 +2610,11 @@ mod tests {
         let mut app = App::new(PathBuf::from("left"), PathBuf::from("right"));
         let (tx, _rx) = tokio::sync::mpsc::channel(8);
 
-        // Read the same rect `top_bar_links` computes rather than hardcoding a
-        // column, so this test can't drift from the geometry it's exercising.
-        let links = crate::layout::top_bar_links(
-            Some("C"),
-            Some("?"),
-            ratatui::prelude::Rect::new(0, 0, 80, 1),
-        );
+        let link = find_text("(C)onfig", &mut app, &mut terminal);
         let click = crossterm::event::MouseEvent {
             kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
-            column: links.config.x,
-            row: 0,
+            column: link.x,
+            row: link.y,
             modifiers: crossterm::event::KeyModifiers::empty(),
         };
         handle_mouse(click, &mut app, &mut terminal, tx)
@@ -2640,22 +2634,18 @@ mod tests {
         let backend = TestBackend::new(80, 24);
         let mut terminal = Terminal::new(backend).unwrap();
         let (tx, _rx) = tokio::sync::mpsc::channel(8);
-        let links = crate::layout::top_bar_links(
-            Some("C"),
-            Some("?"),
-            ratatui::prelude::Rect::new(0, 0, 80, 1),
-        );
 
-        for (view_mode, column) in [
-            (app::ViewMode::ConfigMenu, links.config.x),
-            (app::ViewMode::Help, links.help.x),
+        for (view_mode, text) in [
+            (app::ViewMode::ConfigMenu, "(C)onfig"),
+            (app::ViewMode::Help, "(?)Help"),
         ] {
             let mut app = App::new(PathBuf::from("left"), PathBuf::from("right"));
             app.set_view_mode(view_mode);
+            let link = find_text(text, &mut app, &mut terminal);
             let click = crossterm::event::MouseEvent {
                 kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
-                column,
-                row: 0,
+                column: link.x,
+                row: link.y,
                 modifiers: crossterm::event::KeyModifiers::empty(),
             };
             handle_mouse(click, &mut app, &mut terminal, tx.clone())
@@ -2677,15 +2667,11 @@ mod tests {
         let mut app = App::new(PathBuf::from("left"), PathBuf::from("right"));
         let (tx, _rx) = tokio::sync::mpsc::channel(8);
 
-        let links = crate::layout::top_bar_links(
-            Some("C"),
-            Some("?"),
-            ratatui::prelude::Rect::new(0, 0, 80, 1),
-        );
+        let link = find_text("(?)Help", &mut app, &mut terminal);
         let click = crossterm::event::MouseEvent {
             kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
-            column: links.help.x,
-            row: 0,
+            column: link.x,
+            row: link.y,
             modifiers: crossterm::event::KeyModifiers::empty(),
         };
         handle_mouse(click, &mut app, &mut terminal, tx)

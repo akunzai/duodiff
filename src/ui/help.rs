@@ -63,18 +63,7 @@ pub fn draw_help_content(f: &mut Frame, view: &HelpView<'_>, body_area: Rect) {
         );
         let layout = crate::layout::help_body_layout(view, body_area);
         for (area, index) in layout.visible() {
-            let painted = match &view.lines[index] {
-                crate::help::HelpLine::Text(text) => Line::from(text.clone()),
-                crate::help::HelpLine::Link(url) => Line::from(vec![
-                    Span::raw("  "),
-                    Span::styled(
-                        url.clone(),
-                        Style::default()
-                            .fg(theme.fg)
-                            .add_modifier(Modifier::UNDERLINED),
-                    ),
-                ]),
-            };
+            let painted = Line::from(crate::hints::help_line(&view.lines[index], theme));
             f.render_widget(painted, area);
         }
     }

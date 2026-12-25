@@ -255,34 +255,10 @@ pub fn draw_tree_content(f: &mut Frame, view: &TreeView<'_>, layout: &TreeLayout
                 }
             };
 
-            let is_filter_active = view.is_filter_active;
-            let indent = if is_filter_active {
-                String::new()
-            } else {
-                " ".repeat(row.depth * crate::layout::TREE_INDENT)
+            let cell = |side, width| {
+                ListItem::new(tree_cell(&row, side, view.is_filter_active, width)).style(style)
             };
-
-            // Left item
-            if let Some(ref left_info) = row.left {
-                // The filtered list is flat, so no row is collapsible there; the
-                // trailing separator alone carries directory-ness.
-                let icon =
-                    disclosure_marker(!is_filter_active && left_info.is_dir, row.is_expanded);
-                let name = entry_display_name(row.left_name, left_info.is_dir);
-                let cell_text = if is_filter_active {
-                    let rel_path = row.left_relative_path;
-                    let prefix_width = crate::wrap::display_width(icon);
-                    let inner_avail = left_inner.saturating_sub(prefix_width);
-                    let parent = rel_path.parent().unwrap_or(Path::new(""));
-                    let formatted = crate::fit::format_breadcrumb(parent, &name, inner_avail);
-                    format!("{icon}{formatted}")
-                } else {
-                    format_tree_cell(&indent, icon, &name, left_inner)
-                };
-                left_items.push(ListItem::new(cell_text).style(style));
-            } else {
-                left_items.push(ListItem::new("").style(style));
-            }
+            left_items.push(cell(Side::Left, left_inner));
 
             // Indicator
             let base_symbol = match row.state {
@@ -305,27 +281,7 @@ pub fn draw_tree_content(f: &mut Frame, view: &TreeView<'_>, layout: &TreeLayout
             };
             indicator_items.push(ListItem::new(symbol_str).style(style));
 
-            // Right item
-            if let Some(ref right_info) = row.right {
-                // The filtered list is flat, so no row is collapsible there; the
-                // trailing separator alone carries directory-ness.
-                let icon =
-                    disclosure_marker(!is_filter_active && right_info.is_dir, row.is_expanded);
-                let name = entry_display_name(row.right_name, right_info.is_dir);
-                let cell_text = if is_filter_active {
-                    let rel_path = row.right_relative_path;
-                    let prefix_width = crate::wrap::display_width(icon);
-                    let inner_avail = right_inner.saturating_sub(prefix_width);
-                    let parent = rel_path.parent().unwrap_or(Path::new(""));
-                    let formatted = crate::fit::format_breadcrumb(parent, &name, inner_avail);
-                    format!("{icon}{formatted}")
-                } else {
-                    format_tree_cell(&indent, icon, &name, right_inner)
-                };
-                right_items.push(ListItem::new(cell_text).style(style));
-            } else {
-                right_items.push(ListItem::new("").style(style));
-            }
+            right_items.push(cell(Side::Right, right_inner));
         }
     }
 
@@ -446,6 +402,34 @@ pub(super) fn draw_inline_panel(
 
 /// Shown in the directory tree panes when neither side has visible entries. Non-selectable.
 pub const TREE_NO_VISIBLE_ENTRIES: &str = "No visible entries";
+
+/// `row` as `side`'s pane lists it, `width` columns wide; empty where that
+/// side has no entry. A filtered list is flat, so there the entry's path takes
+/// the place of the indent and the disclosure marker.
+fn tree_cell(row: &TreeRowView<'_>, side: Side, is_filter_active: bool, width: usize) -> String {
+    let (info, name, path) = match side {
+        Side::Left => (row.left, row.left_name, row.left_relative_path),
+        Side::Right => (row.right, row.right_name, row.right_relative_path),
+    };
+    let Some(info) = info else {
+        return String::new();
+    };
+    // The columns a click toggles are the ones the marker is painted in.
+    let marker = crate::layout::tree_marker_columns(row, side, is_filter_active);
+    let icon = disclosure_marker(marker.is_some(), row.is_expanded);
+    let name = entry_display_name(name, info.is_dir);
+    if is_filter_active {
+        let room = width.saturating_sub(crate::wrap::display_width(icon));
+        let parent = path.parent().unwrap_or(Path::new(""));
+        format!(
+            "{icon}{}",
+            crate::fit::format_breadcrumb(parent, &name, room)
+        )
+    } else {
+        let indent = " ".repeat(row.depth * crate::layout::TREE_INDENT);
+        format_tree_cell(&indent, icon, &name, width)
+    }
+}
 
 /// Two-column prefix that marks a directory's expand state and keeps files
 /// aligned with their siblings. Files carry no icon, so the tree reads as

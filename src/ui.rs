@@ -1,8 +1,7 @@
 use crate::diff::{DiffState, TreeSummary};
 use crate::layout::{
-    close_button_rect, config_layout, confirm_chip_text, confirm_layout, diff_layout, help_layout,
-    palette_layout, top_bar_columns, top_bar_links_text, tree_layout, ConfirmRow, DiffLayout,
-    TreeLayout, CONFIRM_BUTTON_GAP, CONFIRM_PAD_X, CONFIRM_PAD_Y, TOPBAR_GAP,
+    close_button_rect, config_layout, confirm_layout, diff_layout, help_layout, palette_layout,
+    top_bar_columns, tree_layout, ConfirmRow, DiffLayout, TreeLayout, CONFIRM_PAD_X, CONFIRM_PAD_Y,
 };
 #[cfg(test)]
 use crate::layout::{DiffLayoutInputs, TreeLayoutInputs};
@@ -184,27 +183,8 @@ pub fn draw_top_bar_content(f: &mut Frame, view: &TopBarView, area: Rect) {
     )]));
     f.render_widget(left_p, left_col);
 
-    let (config_link, help_link) =
-        top_bar_links_text(view.config_key.as_deref(), view.help_key.as_deref());
-    let mut spans = vec![Span::raw(" ")];
-    for (text, highlighted) in config_link.parts {
-        spans.push(top_bar_span(text, highlighted, theme));
-    }
-    spans.push(Span::raw(TOPBAR_GAP));
-    for (text, highlighted) in help_link.parts {
-        spans.push(top_bar_span(text, highlighted, theme));
-    }
-    spans.push(Span::raw(" "));
-    let right_p = Paragraph::new(Line::from(spans)).alignment(Alignment::Right);
-    f.render_widget(right_p, right_col);
-}
-
-fn top_bar_span(text: String, highlighted: bool, theme: Theme) -> Span<'static> {
-    if highlighted {
-        Span::styled(text, Style::default().fg(theme.accent).bold())
-    } else {
-        Span::styled(text, Style::default().fg(theme.muted))
-    }
+    let links = Line::from(crate::hints::top_bar_links(view));
+    f.render_widget(Paragraph::new(links), right_col);
 }
 
 pub fn draw(f: &mut Frame, screen: &crate::view::ScreenView<'_>) {
@@ -825,8 +805,21 @@ mod tests {
             "the stale default embed must not remain: {buffer_string}"
         );
 
-        let links = crate::layout::top_bar_links(Some("x"), Some("?"), area);
-        assert_eq!(links.config.width, "Config (x)".chars().count() as u16);
+        let (_, links_area) = top_bar_columns(area);
+        let links = crate::hints::top_bar_links(&view);
+        let clickable = links_area
+            .positions()
+            .filter(|at| links.at(links_area, *at) == Some(crate::commands::Command::Config))
+            .count();
+        assert_eq!(clickable, "Config (x)".len());
+
+        // Unbound, it is the bare label, and still clickable.
+        let unbound = TopBarView {
+            config_key: None,
+            ..view
+        };
+        let links = crate::hints::top_bar_links(&unbound);
+        assert_eq!(Line::from(links).to_string(), " Config  (?)Help ");
     }
 
     /// Issue #250: Top bar shows spinner and scan progress item count when scan is in flight.
