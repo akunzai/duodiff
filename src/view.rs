@@ -1,6 +1,6 @@
 //! Borrowed presentation snapshots assembled from application state.
 
-use crate::app::{App, FlatRow, HelpTopic, ViewMode};
+use crate::app::{App, FlatRow, HelpTopic, Overlay, ViewMode};
 use crate::commands::Command;
 use crate::diff::{DiffState, TreeSummary};
 use crate::side::{Pair, Side};
@@ -67,11 +67,20 @@ pub fn prepare_frame(app: &mut App, area: ratatui::layout::Rect) {
 pub struct ScreenView<'a> {
     pub top_bar: TopBarView,
     pub base: BaseScreenView<'a>,
-    pub confirm: Option<ConfirmView<'a>>,
-    pub palette: Option<PaletteView<'a>>,
-    pub loading: Option<LoadingView>,
+    /// The one popup painted over the base screen. The exclusion editor is
+    /// Config's own ([`ConfigScreenView::exclusion_editor`]).
+    pub popup: Option<PopupView<'a>>,
     /// The cell the mouse is over, whose button is highlighted.
     pub pointer: Option<ratatui::layout::Position>,
+}
+
+/// A popup over the base screen: an overlay, or loading progress while no
+/// overlay is open.
+#[derive(Debug)]
+pub enum PopupView<'a> {
+    Confirm(ConfirmView<'a>),
+    Palette(PaletteView<'a>),
+    Loading(LoadingView),
 }
 
 /// A non-modal progress popup; other screens and interactive overlays stay reachable.
@@ -563,17 +572,21 @@ pub fn assemble(app: &App) -> ScreenView<'_> {
     ScreenView {
         top_bar: top_bar(app),
         base,
-        confirm: confirm(app),
-        palette: palette(app),
-        loading: loading(app),
+        popup: popup(app),
         pointer: app.pointer(),
     }
 }
 
-fn loading(app: &App) -> Option<LoadingView> {
-    if app.confirm_modal().is_some() || app.palette_visible() {
-        return None;
+fn popup(app: &App) -> Option<PopupView<'_>> {
+    match app.overlay() {
+        Some(Overlay::Confirm) => confirm(app).map(PopupView::Confirm),
+        Some(Overlay::Palette) => palette(app).map(PopupView::Palette),
+        Some(Overlay::ExclusionEditor) => None,
+        None => loading(app).map(PopupView::Loading),
     }
+}
+
+fn loading(app: &App) -> Option<LoadingView> {
     let (task, seconds, command, action) = match app.view_mode() {
         ViewMode::FileDiff if app.diff_loading().in_progress() => (
             LoadingTask::FileDiff,

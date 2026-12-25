@@ -66,6 +66,13 @@ it on top instead of stacking it again, so Back returns to where it was opened
 and always walks out.
 _Avoid_: view, view mode, page, overlay (Config and Help are Screens)
 
+**Overlay**:
+What is open over a **Screen** and takes its input until it is closed: a
+confirmation, the exclusion editor, or the Command Palette. Only one is open at
+a time, and a confirmation replaces the Command Palette. Loading progress is
+not an Overlay: the Screen below it still answers keys.
+_Avoid_: modal, popup (loading progress is one too)
+
 **Settings**:
 The preferences a session runs with — the external diff tool, the update
 check, mouse support, theme, diff context, scan mode, and what a scan leaves

@@ -10,7 +10,7 @@ use crate::side::Side;
 use crate::theme::Theme;
 use crate::view::{
     ConfigView, ConfirmView, DiffView, ExclusionEditorView, FooterRow, FooterView, HelpTopicView,
-    HelpView, PaletteView, ScreenKind, TopBarView, TreeRowView, TreeView,
+    HelpView, PaletteView, PopupView, ScreenKind, TopBarView, TreeRowView, TreeView,
 };
 use ratatui::{prelude::*, widgets::*};
 use std::path::Path;
@@ -244,15 +244,11 @@ pub fn draw(f: &mut Frame, screen: &crate::view::ScreenView<'_>) {
         }
     }
 
-    if let Some(loading) = &screen.loading {
-        draw_loading_content(f, loading, f.area());
-    }
-
-    if let Some(confirm) = &screen.confirm {
-        draw_confirm_content(f, confirm, f.area());
-    }
-    if let Some(palette) = &screen.palette {
-        draw_palette_content(f, palette, f.area());
+    match &screen.popup {
+        Some(PopupView::Confirm(confirm)) => draw_confirm_content(f, confirm, f.area()),
+        Some(PopupView::Palette(palette)) => draw_palette_content(f, palette, f.area()),
+        Some(PopupView::Loading(loading)) => draw_loading_content(f, loading, f.area()),
+        None => {}
     }
 
     if let Some(button) = screen

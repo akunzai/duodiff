@@ -11,7 +11,7 @@ use crate::hints::Hint;
 use crate::side::Side;
 use crate::view::{
     BaseScreenView, ConfigRowView, ConfigView, ConfirmChoiceView, ConfirmView, HelpTopicView,
-    HelpView, ScreenView,
+    HelpView, PopupView, ScreenView,
 };
 use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
 
@@ -854,13 +854,12 @@ pub enum HitTarget {
     Hint(Hint),
 }
 
-/// Resolve `(column, row)` against `screen` painted into `area`, topmost first
-/// in the order `ui::draw` stacks them: Confirm, the exclusion editor, the
-/// Command Palette, the top bar, then the base screen. A top bar link outside
+/// Resolve `(column, row)` against `screen` painted into `area`: the popup or
+/// exclusion editor first, then the top bar, then the base screen. A top bar link outside
 /// the palette stays reachable while it is open.
 pub fn hit_test(screen: &ScreenView<'_>, area: Rect, column: u16, row: u16) -> Option<HitTarget> {
     let at = Position::new(column, row);
-    if let Some(confirm) = &screen.confirm {
+    if let Some(PopupView::Confirm(confirm)) = &screen.popup {
         let layout = confirm_layout(confirm, area);
         return Some(if close_button_contains(layout.popup, at) {
             HitTarget::ConfirmClose
@@ -886,13 +885,9 @@ pub fn hit_test(screen: &ScreenView<'_>, area: Rect, column: u16, row: u16) -> O
         }
     }
 
-    // The palette is painted over everything but Confirm, the top bar
-    // included when it runs the full height.
-    let palette = screen
-        .palette
-        .as_ref()
-        .map(|palette| (palette, palette_layout(palette.items.len(), area)));
-    if let Some((palette, layout)) = &palette {
+    // The palette covers the top bar too when it runs the full height.
+    if let Some(PopupView::Palette(palette)) = &screen.popup {
+        let layout = palette_layout(palette.items.len(), area);
         if layout.popup.contains(at) {
             return Some(if close_button_contains(layout.popup, at) {
                 HitTarget::PaletteClose
@@ -904,7 +899,7 @@ pub fn hit_test(screen: &ScreenView<'_>, area: Rect, column: u16, row: u16) -> O
         }
     }
 
-    if screen.loading.is_some() && loading_popup(area).contains(at) {
+    if matches!(screen.popup, Some(PopupView::Loading(_))) && loading_popup(area).contains(at) {
         return Some(HitTarget::Loading);
     }
 
@@ -940,7 +935,7 @@ pub fn hit_test(screen: &ScreenView<'_>, area: Rect, column: u16, row: u16) -> O
             None
         };
     }
-    if palette.is_some() {
+    if matches!(screen.popup, Some(PopupView::Palette(_))) {
         return Some(HitTarget::PaletteOutside);
     }
     if footer_area.contains(at) {
@@ -1222,7 +1217,7 @@ mod tests {
         app.open_palette();
         crate::view::prepare_frame(&mut app, AREA);
         let screen = crate::view::assemble(&app);
-        let popup = palette_layout(screen.palette.unwrap().items.len(), AREA).popup;
+        let popup = palette_layout(palette_view(&screen).items.len(), AREA).popup;
         let buttons: Vec<_> = painted_close_buttons(&screen)
             .into_iter()
             .filter(|at| popup.contains(*at))
@@ -1267,15 +1262,15 @@ mod tests {
             },
         ];
         let mut screen = crate::view::assemble(&app);
-        screen.confirm = Some(ConfirmView {
+        screen.popup = Some(PopupView::Confirm(ConfirmView {
             title: "Confirm",
             headline: "Replace the destination?",
             lines: &lines,
             choices,
             theme: crate::theme::Theme::DARK,
-        });
+        }));
 
-        let popup = confirm_layout(screen.confirm.as_ref().unwrap(), AREA).popup;
+        let popup = confirm_layout(confirm_view(&screen), AREA).popup;
         assert!(popup.height > 7, "the body must be taller than a prompt");
         let buttons: Vec<_> = painted_close_buttons(&screen)
             .into_iter()
@@ -1344,6 +1339,20 @@ mod tests {
         }
     }
 
+    fn confirm_view<'a>(screen: &'a ScreenView<'_>) -> &'a ConfirmView<'a> {
+        match &screen.popup {
+            Some(PopupView::Confirm(confirm)) => confirm,
+            other => panic!("expected a confirmation, not {other:?}"),
+        }
+    }
+
+    fn palette_view<'a>(screen: &'a ScreenView<'_>) -> &'a crate::view::PaletteView<'a> {
+        match &screen.popup {
+            Some(PopupView::Palette(palette)) => palette,
+            other => panic!("expected the palette, not {other:?}"),
+        }
+    }
+
     /// Every painted cell of a choice chip, and no other cell, picks that
     /// choice, on one row or wrapped onto several.
     #[test]
@@ -1355,7 +1364,7 @@ mod tests {
             vec!["Save staged changes", "Discard staged changes", "Cancel"],
         ] {
             let mut screen = crate::view::assemble(&app);
-            screen.confirm = Some(ConfirmView {
+            screen.popup = Some(PopupView::Confirm(ConfirmView {
                 title: "Confirm",
                 headline: "Replace the destination?",
                 lines: &lines,
@@ -1364,7 +1373,7 @@ mod tests {
                     .map(|(key, label)| ConfirmChoiceView { key, label })
                     .collect(),
                 theme: crate::theme::Theme::DARK,
-            });
+            }));
             let mut terminal = Terminal::new(TestBackend::new(AREA.width, AREA.height)).unwrap();
             terminal.draw(|f| crate::ui::draw(f, &screen)).unwrap();
             let buffer = terminal.backend().buffer();
@@ -1375,10 +1384,7 @@ mod tests {
                     hits[i].push_str(buffer[at].symbol());
                 }
             }
-            let chips: Vec<String> = screen
-                .confirm
-                .as_ref()
-                .unwrap()
+            let chips: Vec<String> = confirm_view(&screen)
                 .choices
                 .iter()
                 .map(confirm_chip_text)
@@ -1413,7 +1419,7 @@ mod tests {
         app.open_palette();
         crate::view::prepare_frame(&mut app, tall);
         let screen = crate::view::assemble(&app);
-        let items = screen.palette.as_ref().unwrap().items.len();
+        let items = palette_view(&screen).items.len();
         let layout = palette_layout(items, tall);
         assert!(
             layout.popup.y > 0,
@@ -1449,7 +1455,7 @@ mod tests {
         app.open_palette();
         crate::view::prepare_frame(&mut app, AREA);
         let screen = crate::view::assemble(&app);
-        let layout = palette_layout(screen.palette.as_ref().unwrap().items.len(), AREA);
+        let layout = palette_layout(palette_view(&screen).items.len(), AREA);
         assert_eq!(layout.popup.y, 0, "the palette must cover the top bar");
         let close = close_button_rect(layout.popup).unwrap();
         assert_eq!(

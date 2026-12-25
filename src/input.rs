@@ -1,10 +1,11 @@
 //! Keyboard and mouse input routing for the TUI event loop.
-use crate::app::{self, App};
+use crate::app::{self, App, Overlay};
 #[cfg(test)]
 use crate::event::AppEvent;
 use crate::hints::Hint;
 use crate::keymap::{Gesture, KeyAction};
 use crate::side::Side;
+use crate::view::PopupView;
 use crossterm::event::{KeyCode, KeyEvent, MouseEvent, MouseEventKind};
 use ratatui::Terminal;
 
@@ -105,80 +106,16 @@ pub async fn handle_key_with_commands<B: ratatui::backend::Backend>(
 where
     B::Error: 'static,
 {
-    // Confirm modal traps all input until dismissed — checked before every other
-    // shortcut (including the command palette and theme toggle below) so it behaves
-    // identically regardless of which ViewMode it was opened from. Mirrors
-    // handle_mouse, which checks `confirm_modal` first for the same reason.
-    if let Some(modal) = app.confirm_modal() {
-        // Enter takes the first, most affirmative choice; Esc takes Cancel;
-        // a typed letter takes the matching choice (Issue #235).
-        let chosen = match key.code {
-            KeyCode::Enter => modal.default_action(),
-            KeyCode::Esc => modal.cancel_action(),
-            KeyCode::Char(c) => modal.action_for_key(c),
-            _ => None,
-        };
-        if let Some(action) = chosen {
-            let outcome = commands.execute(
-                app,
-                crate::commands::Invocation::Confirmation(action),
-                terminal,
-            )?;
-            present_command_outcome(app, outcome);
-        }
-        return Ok(());
-    }
-
-    // The one Command Palette traps input while open: plain characters always
-    // edit the query (so `j`, `k`, and `;` are searchable), arrows move the
-    // selection, Enter runs the selected action, and there is no single-character
-    // immediate execution any more (Issue #239).
-    if app.palette_visible() {
-        if key.code == KeyCode::Char('p')
-            && key
-                .modifiers
-                .contains(crossterm::event::KeyModifiers::CONTROL)
-        {
-            // Ctrl+p toggles the open palette closed.
-            app.palette_mut().close();
+    // An open overlay traps every key before any shortcut or the Screen below
+    // sees it.
+    match app.overlay() {
+        Some(Overlay::Confirm) => return confirm_key(key, app, terminal, commands),
+        Some(Overlay::ExclusionEditor) => {
+            app.exclusion_editor_key(key);
             return Ok(());
         }
-        match key.code {
-            KeyCode::Esc => {
-                app.palette_mut().close();
-            }
-            KeyCode::Down => {
-                app.palette_mut().select_next();
-            }
-            KeyCode::Up => {
-                app.palette_mut().select_prev();
-            }
-            KeyCode::Enter => {
-                let selected = app.palette().selected_idx();
-                if let Some(entry) = app.palette().items().get(selected).cloned() {
-                    run_palette_command(entry.command, app, terminal, commands)?;
-                }
-            }
-            KeyCode::Backspace => {
-                app.palette_backspace();
-            }
-            KeyCode::Char(c)
-                if !key
-                    .modifiers
-                    .contains(crossterm::event::KeyModifiers::CONTROL) =>
-            {
-                app.palette_type_char(c);
-            }
-            _ => {}
-        }
-        return Ok(());
-    }
-
-    // The exclusion editor is a modal editing session: it captures every key
-    // before Config/global shortcuts can act on the underlying screen.
-    if app.config().exclusion_editor().is_some() {
-        app.exclusion_editor_key(key);
-        return Ok(());
+        Some(Overlay::Palette) => return palette_key(key, app, terminal, commands),
+        None => {}
     }
 
     // The filter bar keeps complete input capture while it is open: every
@@ -350,14 +287,100 @@ where
     handle_mouse_with_commands(mouse, app, terminal, &mut commands).await
 }
 
+/// Answer the open confirmation.
+fn confirm_key<B: ratatui::backend::Backend>(
+    key: KeyEvent,
+    app: &mut App,
+    terminal: &mut Terminal<B>,
+    commands: &mut crate::commands::Commands,
+) -> Result<(), Box<dyn std::error::Error>>
+where
+    B::Error: 'static,
+{
+    if app.swallow_key() {
+        return Ok(());
+    }
+    if let Some(modal) = app.confirm_modal() {
+        // Enter takes the first, most affirmative choice; Esc takes Cancel;
+        // a typed letter takes the matching choice (Issue #235).
+        let chosen = match key.code {
+            KeyCode::Enter => modal.default_action(),
+            KeyCode::Esc => modal.cancel_action(),
+            KeyCode::Char(c) => modal.action_for_key(c),
+            _ => None,
+        };
+        if let Some(action) = chosen {
+            let outcome = commands.execute(
+                app,
+                crate::commands::Invocation::Confirmation(action),
+                terminal,
+            )?;
+            present_command_outcome(app, outcome);
+        }
+    }
+    Ok(())
+}
+
+/// The one Command Palette traps input while open: plain characters always
+/// edit the query (so `j`, `k`, and `;` are searchable), arrows move the
+/// selection, Enter runs the selected action, and there is no single-character
+/// immediate execution any more (Issue #239).
+fn palette_key<B: ratatui::backend::Backend>(
+    key: KeyEvent,
+    app: &mut App,
+    terminal: &mut Terminal<B>,
+    commands: &mut crate::commands::Commands,
+) -> Result<(), Box<dyn std::error::Error>>
+where
+    B::Error: 'static,
+{
+    if key.code == KeyCode::Char('p')
+        && key
+            .modifiers
+            .contains(crossterm::event::KeyModifiers::CONTROL)
+    {
+        // Ctrl+p toggles the open palette closed.
+        app.palette_mut().close();
+        return Ok(());
+    }
+    match key.code {
+        KeyCode::Esc => {
+            app.palette_mut().close();
+        }
+        KeyCode::Down => {
+            app.palette_mut().select_next();
+        }
+        KeyCode::Up => {
+            app.palette_mut().select_prev();
+        }
+        KeyCode::Enter => {
+            let selected = app.palette().selected_idx();
+            if let Some(entry) = app.palette().items().get(selected).cloned() {
+                run_palette_command(entry.command, app, terminal, commands)?;
+            }
+        }
+        KeyCode::Backspace => {
+            app.palette_backspace();
+        }
+        KeyCode::Char(c)
+            if !key
+                .modifiers
+                .contains(crossterm::event::KeyModifiers::CONTROL) =>
+        {
+            app.palette_type_char(c);
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// What a click can land on: the screen, and what is open or being typed on
 /// it. When it changes, other buttons are under the pointer.
 fn click_surface(app: &App) -> impl PartialEq {
     let tree = app.directory_tree();
     (
         app.view_mode(),
-        app.confirm_modal().is_some(),
-        app.palette_visible(),
+        app.overlay(),
         app.config()
             .exclusion_editor()
             .map(|editor| editor.editing()),
@@ -378,7 +401,9 @@ fn target_under<B: ratatui::backend::Backend>(
     // A right click targets the screen beneath the palette, so the
     // inventory it reopens is built for the pointed row (Issue #239).
     if mouse.kind == MouseEventKind::Down(crossterm::event::MouseButton::Right) {
-        screen.palette = None;
+        screen.popup = screen
+            .popup
+            .filter(|popup| !matches!(popup, PopupView::Palette(_)));
     }
     crate::layout::hit_test(&screen, area, mouse.column, mouse.row)
 }
@@ -438,7 +463,7 @@ where
 
     // Confirm captures the mouse as handle_key captures keys: only its close
     // button and choices act.
-    if app.confirm_modal().is_some() {
+    if app.overlay() == Some(Overlay::Confirm) {
         let left_click = mouse.kind == MouseEventKind::Down(crossterm::event::MouseButton::Left);
         let chosen = match hit {
             Some(HitTarget::ConfirmClose) => Some(app::ConfirmAction::Cancel),
@@ -585,7 +610,7 @@ where
         }
         MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
             let down = mouse.kind == MouseEventKind::ScrollDown;
-            if app.palette_visible() {
+            if app.overlay() == Some(Overlay::Palette) {
                 if down {
                     app.palette_mut().select_next();
                 } else {
@@ -995,7 +1020,7 @@ mod tests {
             .await
             .unwrap();
         assert!(app.palette_visible());
-        assert!(crate::view::assemble(&app).loading.is_none());
+        assert!(!loading_shown(&app));
         handle_key_with_commands(
             KeyEvent::new(KeyCode::Esc, crossterm::event::KeyModifiers::NONE),
             &mut app,
@@ -1004,12 +1029,12 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(crate::view::assemble(&app).loading.is_some());
+        assert!(loading_shown(&app));
         handle_key_with_commands(key('?'), &mut app, &mut terminal, &mut commands)
             .await
             .unwrap();
         assert_eq!(app.view_mode(), crate::app::ViewMode::Help);
-        assert!(crate::view::assemble(&app).loading.is_none());
+        assert!(!loading_shown(&app));
     }
 
     #[tokio::test]
@@ -1795,6 +1820,13 @@ mod tests {
         }
     }
 
+    fn loading_shown(app: &App) -> bool {
+        matches!(
+            crate::view::assemble(app).popup,
+            Some(PopupView::Loading(_))
+        )
+    }
+
     /// The first cell where `text` is painted.
     fn find_text(
         text: &str,
@@ -2039,8 +2071,163 @@ mod tests {
         assert!(offered(&app).is_empty(), "these keys are typed now");
     }
 
-    /// Clicking a change block, on the Screen or in the Inline panel, makes it
-    /// the one that is staged; a click between blocks leaves it as it was.
+    /// The Inline panel on `a.txt` with a staged edit, `b.txt` listed below it.
+    fn staged_panel(
+        left: &std::path::Path,
+        right: &std::path::Path,
+    ) -> (
+        App,
+        Terminal<ratatui::backend::TestBackend>,
+        crate::commands::Commands,
+    ) {
+        for name in ["a.txt", "b.txt"] {
+            std::fs::write(left.join(name), "same\nL\n").unwrap();
+            std::fs::write(right.join(name), "same\nR\n").unwrap();
+        }
+        let mut app = App::new(left.into(), right.into());
+        app.directory_tree_mut().set_flat_rows(
+            ["a.txt", "b.txt"]
+                .map(|name| crate::app::FlatRow {
+                    state: crate::diff::DiffState::DifferentSameTime,
+                    left: Some(crate::test_support::file_info(false)),
+                    right: Some(crate::test_support::file_info(false)),
+                    ..crate::test_support::flat_row(name)
+                })
+                .into(),
+        );
+        app.apply_filter();
+        let (mut terminal, mut commands) = click_fixture();
+        app.toggle_inline_file_diff();
+        app.prepare_tree_viewport(20, true);
+        commands.sync_inline_file_diff(&mut app);
+        app.finish_file_diff_load();
+        app.focus_inline_panel();
+        run_command(
+            crate::commands::Command::StageLeftToRight,
+            &mut app,
+            &mut terminal,
+            &mut commands,
+        )
+        .unwrap();
+        assert!(app.has_staged_session());
+        (app, terminal, commands)
+    }
+
+    /// Issue #491: the question about staged edits used to open underneath the
+    /// palette, where a typed search answered it unseen.
+    #[tokio::test]
+    async fn the_staged_edits_question_replaces_the_palette_a_right_click_opened() {
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        let (mut app, mut terminal, mut commands) = staged_panel(left.path(), right.path());
+
+        let at = find_text("b.txt", &mut app, &mut terminal);
+        let right_click = MouseEvent {
+            kind: MouseEventKind::Down(crossterm::event::MouseButton::Right),
+            column: at.x,
+            row: at.y,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        handle_mouse_with_commands(right_click, &mut app, &mut terminal, &mut commands)
+            .await
+            .unwrap();
+        assert!(app.palette_visible());
+        commands.sync_inline_file_diff(&mut app);
+
+        assert!(
+            app.confirm_modal().is_some(),
+            "staged edits are asked about"
+        );
+        assert!(!app.palette_visible(), "nothing covers the question");
+        find_text("Discard", &mut app, &mut terminal);
+    }
+
+    /// Typing into the palette goes on when the question interrupts it, as
+    /// when a scan moves the selection: those keys must not answer it.
+    #[tokio::test]
+    async fn typing_does_not_answer_a_question_that_interrupts_it() {
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        let (mut app, mut terminal, mut commands) = staged_panel(left.path(), right.path());
+        app.open_palette();
+        app.directory_tree_mut().select_row_at(1);
+        commands.sync_inline_file_diff(&mut app);
+
+        let key = |code| KeyEvent::new(code, crossterm::event::KeyModifiers::NONE);
+        for code in [KeyCode::Char('d'), KeyCode::Char('s'), KeyCode::Enter] {
+            handle_key_with_commands(key(code), &mut app, &mut terminal, &mut commands)
+                .await
+                .unwrap();
+            assert!(app.confirm_modal().is_some(), "{code:?} answered unseen");
+        }
+        assert!(app.has_staged_session());
+
+        app.lift_key_guard();
+        handle_key_with_commands(
+            key(KeyCode::Char('d')),
+            &mut app,
+            &mut terminal,
+            &mut commands,
+        )
+        .await
+        .unwrap();
+        assert!(app.confirm_modal().is_none(), "a later key answers");
+    }
+
+    /// Each overlay answers its own keys, and none reach the Screen below.
+    #[tokio::test]
+    async fn an_open_overlay_takes_every_key() {
+        async fn press(
+            codes: &[KeyCode],
+            app: &mut App,
+            terminal: &mut Terminal<ratatui::backend::TestBackend>,
+            commands: &mut crate::commands::Commands,
+        ) {
+            for code in codes {
+                let key = KeyEvent::new(*code, crossterm::event::KeyModifiers::NONE);
+                handle_key_with_commands(key, app, terminal, commands)
+                    .await
+                    .unwrap();
+            }
+        }
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        let (mut app, mut terminal, mut commands) = staged_panel(left.path(), right.path());
+
+        app.open_palette();
+        let first = app.palette().selected_idx();
+        let keys = [KeyCode::Down, KeyCode::F(9)];
+        press(&keys, &mut app, &mut terminal, &mut commands).await;
+        assert!(app.palette().selected_idx() > first);
+        press(&[KeyCode::Up], &mut app, &mut terminal, &mut commands).await;
+        assert_eq!(app.palette().selected_idx(), first);
+        let keys = [KeyCode::Char('q'), KeyCode::Char('x'), KeyCode::Backspace];
+        press(&keys, &mut app, &mut terminal, &mut commands).await;
+        assert_eq!(app.palette().query(), "q");
+        assert_eq!(app.directory_tree().selected_idx(), 0);
+
+        // The question's first choice is Save, which Enter takes.
+        app.directory_tree_mut().select_row_at(1);
+        commands.sync_inline_file_diff(&mut app);
+        app.lift_key_guard();
+        press(&[KeyCode::Down], &mut app, &mut terminal, &mut commands).await;
+        assert_eq!(app.overlay(), Some(Overlay::Confirm));
+        press(&[KeyCode::Enter], &mut app, &mut terminal, &mut commands).await;
+        assert_eq!(app.overlay(), None);
+        let saved = std::fs::read_to_string(right.path().join("a.txt")).unwrap();
+        assert_eq!(saved, "same\nL\n");
+
+        app.open_config();
+        app.open_exclusion_editor();
+        let row = app.config().exclusion_editor().unwrap().selected_idx();
+        press(&[KeyCode::Down], &mut app, &mut terminal, &mut commands).await;
+        assert_eq!(app.overlay(), Some(Overlay::ExclusionEditor));
+        let now = app.config().exclusion_editor().unwrap().selected_idx();
+        assert_eq!(now, row + 1);
+    }
+
+    /// Double-clicking a change block stages the side under the pointer over the
+    /// other one, without saving; a single click only picks the block.
     #[tokio::test]
     async fn double_clicking_a_change_block_stages_the_side_clicked() {
         let left = tempfile::tempdir().unwrap();
@@ -2100,6 +2287,8 @@ mod tests {
         assert!(!app.note_hunk_click(Side::Right, 2), "a third starts over");
     }
 
+    /// Clicking a change block, on the Screen or in the Inline panel, makes it
+    /// the one that is staged; a click between blocks leaves it as it was.
     #[tokio::test]
     async fn clicking_a_change_block_makes_it_the_one_staged() {
         let left = tempfile::tempdir().unwrap();

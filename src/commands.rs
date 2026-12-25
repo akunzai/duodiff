@@ -236,7 +236,12 @@ impl Commands {
             return;
         }
         if app.sync_inline_file_diff() == app::Follow::AskBeforeLeaving {
+            // The question closes the palette, which may be being typed into.
+            let typing = app.palette_visible();
             self.ask_staged(app, Held::RowChange);
+            if typing {
+                app.guard_keys();
+            }
         }
     }
 

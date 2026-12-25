@@ -129,6 +129,10 @@ struct Root {
 /// Two clicks closer together than this are one double-click.
 pub(crate) const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
 
+/// How long the user must stop typing before a key answers a question that
+/// interrupted them.
+const TYPING_PAUSE: std::time::Duration = std::time::Duration::from_millis(400);
+
 pub struct App {
     roots: Pair<Root>,
     /// The file pair named on the command line, when the session compares two
@@ -153,6 +157,8 @@ pub struct App {
     confirm_modal: Option<ConfirmModal>,
     /// When [`App::guard_clicks`] was last called.
     clicks_guarded_at: Option<Instant>,
+    /// When a question last interrupted the user, or a key it ignored came in.
+    keys_guarded_at: Option<Instant>,
     /// The side and first row of the change block last clicked, and when.
     last_hunk_click: Option<(Side, usize, Instant)>,
     /// The cell the mouse was last over, `None` until it moves.
@@ -225,6 +231,7 @@ impl App {
             palette: PaletteState::default(),
             confirm_modal: None,
             clicks_guarded_at: None,
+            keys_guarded_at: None,
             last_hunk_click: None,
             pointer: None,
             status_message,
@@ -1164,8 +1171,10 @@ impl App {
 
     /// Show a confirmation. `Commands` composes the prompt and shows it
     /// together with the approval it waits for; `App` holds it as the data
-    /// the renderer draws (ADR-0003).
+    /// the renderer draws (ADR-0003). It replaces an open Command Palette,
+    /// whose entries were listed before the question came up.
     pub(crate) fn show_confirm(&mut self, modal: ConfirmModal) {
+        self.palette.close();
         self.confirm_modal = Some(modal);
         self.guard_clicks();
     }
@@ -1203,6 +1212,31 @@ impl App {
     pub(crate) fn click_guarded(&self) -> bool {
         self.clicks_guarded_at
             .is_some_and(|at| at.elapsed() < DOUBLE_CLICK)
+    }
+
+    /// Keep keys from answering a question the user did not ask for until they
+    /// pause: whatever they were typing goes on after it opens.
+    pub(crate) fn guard_keys(&mut self) {
+        self.keys_guarded_at = Some(Instant::now());
+    }
+
+    /// Whether a key is still part of what the question interrupted. Each one
+    /// that is extends the guard.
+    pub(crate) fn swallow_key(&mut self) -> bool {
+        let typing = self
+            .keys_guarded_at
+            .take()
+            .is_some_and(|at| at.elapsed() < TYPING_PAUSE);
+        if typing {
+            self.guard_keys();
+        }
+        typing
+    }
+
+    /// Let keys through at once, for tests that do not wait out the guard.
+    #[cfg(test)]
+    pub(crate) fn lift_key_guard(&mut self) {
+        self.keys_guarded_at = None;
     }
 
     /// Let clicks through at once, for tests that do not wait out the guard.
@@ -1272,6 +1306,21 @@ impl App {
     /// together with the approval it was waiting for.
     pub fn dismiss_confirm(&mut self) {
         self.confirm_modal = None;
+    }
+
+    /// What is open over the Screen and takes its input, if anything. Painting,
+    /// hit testing, keys, and the mouse all follow this one answer, so what is
+    /// seen on top is what gets the input (ADR-0001).
+    pub(crate) fn overlay(&self) -> Option<Overlay> {
+        if self.confirm_modal.is_some() {
+            Some(Overlay::Confirm)
+        } else if self.config.exclusion_editor().is_some() {
+            Some(Overlay::ExclusionEditor)
+        } else if self.palette.visible() {
+            Some(Overlay::Palette)
+        } else {
+            None
+        }
     }
 
     /// The pending confirm modal, if one is open. Read access for rendering.
@@ -1391,6 +1440,14 @@ impl App {
     pub(crate) fn palette_visible(&self) -> bool {
         self.palette.visible()
     }
+}
+
+/// What can be open over a Screen, one at a time (`GLOSSARY.md`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Overlay {
+    Confirm,
+    ExclusionEditor,
+    Palette,
 }
 
 /// Depth-first lookup of the aligned node at `relative_path`.
