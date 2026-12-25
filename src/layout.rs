@@ -13,7 +13,7 @@ use crate::view::{
     BaseScreenView, ConfigRowView, ConfigView, ConfirmChoiceView, ConfirmView, HelpTopicView,
     HelpView, PopupView, ScreenView,
 };
-use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
+use ratatui::layout::{Constraint, Direction, Layout, Margin, Position, Rect};
 
 /// The three regions every screen carries: a top bar naming the screen, the
 /// content, and a footer.
@@ -396,7 +396,7 @@ pub(crate) const TREE_MARKER_WIDTH: usize = 2;
 
 /// The columns of `side`'s pane that show `row`'s disclosure marker, if that
 /// side has one: a directory in the unfiltered tree, whose rows are nested.
-fn tree_marker_columns(
+pub(crate) fn tree_marker_columns(
     row: &crate::view::TreeRowView<'_>,
     side: Side,
     is_filter_active: bool,
@@ -556,118 +556,15 @@ pub fn palette_layout(item_count: usize, area: Rect) -> PaletteLayout {
     }
 }
 
-// Fixed spacing around the top bar's right-aligned Config/Help column: a
-// leading space, a two-space gap between the links, and a trailing space.
-// Named so `ui::draw_top_bar_content` (render) and `top_bar_links` (hit-test)
-// read from the same source and cannot drift apart.
-const TOPBAR_LEAD_SPACE: u16 = 1;
-pub(crate) const TOPBAR_GAP: &str = "  ";
-const TOPBAR_TRAIL_SPACE: u16 = 1;
-
 /// The top bar's `[left title, right Config/Help column]` split. Shared by
-/// `ui::draw_top_bar_content` (render) and `top_bar_links` (hit-test) so the column
-/// boundary itself — not just the text within it — cannot drift between them.
+/// `ui::draw_top_bar_content` and [`hit_test`], which both put
+/// [`crate::hints::top_bar_links`] in the right one.
 pub(crate) fn top_bar_columns(area: Rect) -> (Rect, Rect) {
     let layout = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Min(30), Constraint::Length(22)])
         .split(area);
     (layout[0], layout[1])
-}
-
-/// One top bar link's text, derived from the keymap so the label always
-/// names the key that actually triggers it (Issue #339). `key` is `None`
-/// when the Command has no key — the link still renders, just without a key
-/// to highlight, and stays clickable.
-///
-/// The default keymap's Config ("C") and Help ("?") chords render as the
-/// canonical embed (e.g. "(C)onfig"); any other chord — or no chord at all —
-/// falls back to `Label (key)` / `Label`, so a remap never claims a key it
-/// does not have.
-#[cfg_attr(test, derive(Debug, PartialEq))]
-pub(crate) struct TopBarLink {
-    /// `(text, highlighted)` pairs `draw_top_bar_content` renders in order;
-    /// `top_bar_links` sums their widths for the same Rect.
-    pub(crate) parts: Vec<(String, bool)>,
-}
-
-impl TopBarLink {
-    fn new(key: Option<&str>, canonical_key: &str, embed_suffix: &str, label: &str) -> Self {
-        let parts = match key {
-            Some(k) if k == canonical_key => vec![
-                ("(".to_string(), false),
-                (k.to_string(), true),
-                (format!("){embed_suffix}"), false),
-            ],
-            Some(k) => vec![
-                (format!("{label} ("), false),
-                (k.to_string(), true),
-                (")".to_string(), false),
-            ],
-            None => vec![(label.to_string(), false)],
-        };
-        Self { parts }
-    }
-
-    fn width(&self) -> u16 {
-        self.parts
-            .iter()
-            .map(|(text, _)| crate::wrap::display_width(text) as u16)
-            .sum()
-    }
-}
-
-pub(crate) fn top_bar_links_text(
-    config_key: Option<&str>,
-    help_key: Option<&str>,
-) -> (TopBarLink, TopBarLink) {
-    (
-        TopBarLink::new(config_key, "C", "onfig", "Config"),
-        TopBarLink::new(help_key, "?", "Help", "Help"),
-    )
-}
-
-/// The clickable Rects for the top bar's Config/Help links, derived from the
-/// same [`TopBarLink`] text `ui::draw_top_bar_content` renders — so the two
-/// cannot drift apart. `area` is the top-bar's Rect (row 0, full width) —
-/// same `Constraint::Length(22)` right column `draw_top_bar_content` splits
-/// out. Each link's Rect covers its own text (e.g. "(C)onfig" or "Config
-/// (x)"), not the surrounding lead space / gap / trailing space.
-pub struct TopBarLinks {
-    pub config: Rect,
-    pub help: Rect,
-}
-
-pub fn top_bar_links(config_key: Option<&str>, help_key: Option<&str>, area: Rect) -> TopBarLinks {
-    let (_, col) = top_bar_columns(area);
-    let (config_link, help_link) = top_bar_links_text(config_key, help_key);
-    let config_width = config_link.width();
-    let help_width = help_link.width();
-
-    let total_width = TOPBAR_LEAD_SPACE
-        + config_width
-        + TOPBAR_GAP.len() as u16
-        + help_width
-        + TOPBAR_TRAIL_SPACE;
-    let text_start = col.x + col.width.saturating_sub(total_width);
-
-    let config_x = text_start + TOPBAR_LEAD_SPACE;
-    let help_x = config_x + config_width + TOPBAR_GAP.len() as u16;
-
-    TopBarLinks {
-        config: Rect {
-            x: config_x,
-            y: col.y,
-            width: config_width,
-            height: 1,
-        },
-        help: Rect {
-            x: help_x,
-            y: col.y,
-            width: help_width,
-            height: 1,
-        },
-    }
 }
 
 /// Horizontal and vertical padding between the confirm popup's border and its
@@ -703,34 +600,19 @@ pub struct ConfirmLayout {
 
 impl ConfirmLayout {
     /// The choice whose chip is painted at `at`, by index into
-    /// [`ConfirmView::choices`]. A row of chips is centered as ratatui centers
-    /// a line, and one the popup has no room for is not painted.
-    pub fn choice_at(&self, choices: &[ConfirmChoiceView<'_>], at: Position) -> Option<usize> {
-        let body = Rect {
-            x: self.popup.x + 1 + CONFIRM_PAD_X,
-            y: self.popup.y + 1 + CONFIRM_PAD_Y,
-            width: self.popup.width.saturating_sub(2 + 2 * CONFIRM_PAD_X),
-            height: self.popup.height.saturating_sub(2 + 2 * CONFIRM_PAD_Y),
-        };
-        if !body.contains(at) {
-            return None;
-        }
-        let ConfirmRow::Choices(range) = self.rows.get(usize::from(at.y - body.y))? else {
+    /// [`ConfirmView::choices`]. One the popup has no room for is not painted.
+    fn choice_at(&self, view: &ConfirmView<'_>, at: Position) -> Option<usize> {
+        let body = self
+            .popup
+            .inner(Margin::new(1 + CONFIRM_PAD_X, 1 + CONFIRM_PAD_Y));
+        let (area, row) = body
+            .rows()
+            .zip(&self.rows)
+            .find(|(area, _)| area.contains(at))?;
+        let ConfirmRow::Choices(range) = row else {
             return None;
         };
-        let width = |i: usize| crate::wrap::display_width(&confirm_chip_text(&choices[i]));
-        let row_width =
-            range.clone().map(width).sum::<usize>() + CONFIRM_BUTTON_GAP * (range.len() - 1);
-        let column = usize::from(at.x - body.x);
-        let mut start = (usize::from(body.width) / 2).saturating_sub(row_width / 2);
-        for i in range.clone() {
-            let end = start + width(i);
-            if (start..end).contains(&column) {
-                return Some(i);
-            }
-            start = end + CONFIRM_BUTTON_GAP;
-        }
-        None
+        crate::hints::confirm_choices(&view.choices, range.clone(), view.theme).at(area, at)
     }
 }
 
@@ -854,6 +736,35 @@ pub enum HitTarget {
     Hint(Hint),
 }
 
+impl HitTarget {
+    /// Whether it is a button, highlighted under the pointer, rather than a
+    /// list row, a pane, or a popup's empty space. Every target answers, so a
+    /// new one cannot be left out.
+    fn is_button(self) -> bool {
+        match self {
+            Self::ConfirmClose
+            | Self::ConfirmChoice(_)
+            | Self::TopBarLink(_)
+            | Self::PaletteClose
+            | Self::ScreenClose
+            | Self::TreeMarker(_)
+            | Self::RepositoryLink
+            | Self::Hint(_) => true,
+            Self::Modal
+            | Self::Loading
+            | Self::Palette
+            | Self::PaletteItem(_)
+            | Self::PaletteOutside
+            | Self::TreeRow(_)
+            | Self::DiffLine(..)
+            | Self::InlinePanel
+            | Self::ConfigRow(_)
+            | Self::HelpTopic(_)
+            | Self::ExclusionRow(_) => false,
+        }
+    }
+}
+
 /// Resolve `(column, row)` against `screen` painted into `area`: the popup or
 /// exclusion editor first, then the top bar, then the base screen. A top bar link outside
 /// the palette stays reachable while it is open.
@@ -865,23 +776,22 @@ pub fn hit_test(screen: &ScreenView<'_>, area: Rect, column: u16, row: u16) -> O
             HitTarget::ConfirmClose
         } else {
             layout
-                .choice_at(&confirm.choices, at)
+                .choice_at(confirm, at)
                 .map_or(HitTarget::Modal, HitTarget::ConfirmChoice)
         });
     }
     if let BaseScreenView::Config(config) = &screen.base {
         if let Some(editor) = &config.exclusion_editor {
             let layout = exclusion_editor_layout(editor.draft.len(), area);
-            let target = if layout.hint.contains(at) {
+            if layout.list.contains(at) {
+                let offset = usize::from(row - layout.list.y);
+                return Some(HitTarget::ExclusionRow(editor.scroll_offset + offset));
+            }
+            return Some(
                 crate::hints::exclusion_editor(editor.editing, editor.theme)
-                    .at(column - layout.hint.x)
-                    .map(HitTarget::Hint)
-            } else {
-                layout.list.contains(at).then(|| {
-                    HitTarget::ExclusionRow(editor.scroll_offset + usize::from(row - layout.list.y))
-                })
-            };
-            return Some(target.unwrap_or(HitTarget::Modal));
+                    .at(layout.hint, at)
+                    .map_or(HitTarget::Modal, HitTarget::Hint),
+            );
         }
     }
 
@@ -922,26 +832,21 @@ pub fn hit_test(screen: &ScreenView<'_>, area: Rect, column: u16, row: u16) -> O
         }
     };
     if top_bar.contains(at) {
-        let links = top_bar_links(
-            screen.top_bar.config_key.as_deref(),
-            screen.top_bar.help_key.as_deref(),
-            top_bar,
-        );
-        return if links.config.contains(at) {
-            Some(HitTarget::TopBarLink(Command::Config))
-        } else if links.help.contains(at) {
-            Some(HitTarget::TopBarLink(Command::Help))
-        } else {
-            None
-        };
+        let (_, links) = top_bar_columns(top_bar);
+        return crate::hints::top_bar_links(&screen.top_bar)
+            .at(links, at)
+            .map(HitTarget::TopBarLink);
     }
     if matches!(screen.popup, Some(PopupView::Palette(_))) {
         return Some(HitTarget::PaletteOutside);
     }
     if footer_area.contains(at) {
-        let row = footer.rows.get(usize::from(row - footer_area.y))?;
-        return crate::hints::footer_row(row, footer, usize::from(footer_area.width))
-            .at(column - footer_area.x)
+        let (area, row) = footer_area
+            .rows()
+            .zip(&footer.rows)
+            .find(|(area, _)| area.contains(at))?;
+        return crate::hints::footer_row(row, footer, usize::from(area.width))
+            .at(area, at)
             .map(HitTarget::Hint);
     }
 
@@ -1004,16 +909,13 @@ pub fn hit_test(screen: &ScreenView<'_>, area: Rect, column: u16, row: u16) -> O
                 return Some(HitTarget::ScreenClose);
             }
             let layout = help_body_layout(&view.content, body);
-            let index = layout.index_at(row)?;
             if view.content.index_open {
-                return Some(HitTarget::HelpTopic(index));
+                return layout.index_at(row).map(HitTarget::HelpTopic);
             }
-            // The URL follows the line's two-column indent.
-            let link = matches!(
-                view.content.lines.get(index),
-                Some(crate::help::HelpLine::Link(_))
-            );
-            (link && column >= layout.text.x + 2).then_some(HitTarget::RepositoryLink)
+            let (area, index) = layout.visible().find(|(area, _)| area.contains(at))?;
+            crate::hints::help_line(&view.content.lines[index], view.content.theme)
+                .at(area, at)
+                .map(|()| HitTarget::RepositoryLink)
         }
     }
 }
@@ -1022,18 +924,7 @@ pub fn hit_test(screen: &ScreenView<'_>, area: Rect, column: u16, row: u16) -> O
 /// button, disclosure marker, or link a click there would press. List rows are
 /// not buttons.
 pub fn button_at(screen: &ScreenView<'_>, area: Rect, at: Position) -> Option<Rect> {
-    let target = hit_test(screen, area, at.x, at.y).filter(|target| {
-        matches!(
-            target,
-            HitTarget::ConfirmClose
-                | HitTarget::ConfirmChoice(_)
-                | HitTarget::TopBarLink(_)
-                | HitTarget::PaletteClose
-                | HitTarget::ScreenClose
-                | HitTarget::TreeMarker(_)
-                | HitTarget::Hint(_)
-        )
-    })?;
+    let target = hit_test(screen, area, at.x, at.y).filter(|target| target.is_button())?;
     // A button is one unbroken run of cells on one row, so walk out to its
     // ends rather than have every target carry its own rect.
     let same = |x: &u16| hit_test(screen, area, *x, at.y) == Some(target);
@@ -1425,17 +1316,17 @@ mod tests {
             layout.popup.y > 0,
             "a tall terminal leaves the top bar clear"
         );
-        let links = top_bar_links(Some("C"), Some("?"), Rect::new(0, 0, tall.width, 1));
         let hit_tall = |at: Position| hit_test(&screen, tall, at.x, at.y);
 
-        assert_eq!(
-            hit_tall(links.config.as_position()),
-            Some(HitTarget::TopBarLink(Command::Config))
-        );
-        assert_eq!(
-            hit_tall(links.help.as_position()),
-            Some(HitTarget::TopBarLink(Command::Help))
-        );
+        for command in [Command::Config, Command::Help] {
+            let link = Some(HitTarget::TopBarLink(command));
+            assert!(tall
+                .rows()
+                .next()
+                .unwrap()
+                .positions()
+                .any(|at| hit_tall(at) == link));
+        }
         assert_eq!(hit_tall(Position::new(0, 0)), None);
         assert_eq!(
             hit_tall(Position::new(0, tall.height - 1)),
@@ -1578,16 +1469,12 @@ mod tests {
             Some(HitTarget::RepositoryLink)
         );
         assert_eq!(hit(&screen, Position::new(text.x + 1, link_row)), None);
+        // The target ends with the URL, and highlights as the button it is.
+        let url = Rect::new(text.x + 2, link_row, 26, 1);
+        assert_eq!(hit(&screen, Position::new(url.right(), link_row)), None);
+        assert_eq!(hit(&screen, Position::new(text.right(), link_row)), None);
+        assert_eq!(button_at(&screen, AREA, url.as_position()), Some(url));
         assert_eq!(hit(&screen, Position::new(text.x + 2, link_row + 1)), None);
-    }
-
-    /// An unbound Config still renders — and stays clickable — as the bare
-    /// label, with no key to highlight (Issue #339).
-    #[test]
-    fn top_bar_link_with_no_key_renders_the_bare_label() {
-        let link = TopBarLink::new(None, "C", "onfig", "Config");
-        assert_eq!(link.parts, vec![("Config".to_string(), false)]);
-        assert_eq!(link.width(), 6);
     }
 
     #[test]

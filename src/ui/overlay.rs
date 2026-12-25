@@ -104,7 +104,9 @@ pub fn draw_confirm_content(f: &mut Frame, view: &ConfirmView<'_>, frame_area: R
             }
             ConfirmRow::Text(text) => Line::from(Span::raw(text.clone())),
             ConfirmRow::Blank => Line::from(""),
-            ConfirmRow::Choices(range) => confirm_chip_line(&view.choices, range.clone(), theme),
+            ConfirmRow::Choices(range) => {
+                crate::hints::confirm_choices(&view.choices, range.clone(), theme).into()
+            }
         })
         .collect();
     f.render_widget(ClearOverlay, layout.popup);
@@ -134,34 +136,8 @@ fn confirm_button_rows(
 ) -> Vec<Line<'static>> {
     crate::layout::confirm_choice_rows(choices, inner_width)
         .into_iter()
-        .map(|range| confirm_chip_line(choices, range, theme))
+        .map(|range| crate::hints::confirm_choices(choices, range, theme).into())
         .collect()
-}
-
-/// One row of choice chips, centered. The first choice is what Enter picks, so
-/// it carries the default's emphasis rather than leaving the default invisible.
-fn confirm_chip_line(
-    choices: &[crate::view::ConfirmChoiceView<'_>],
-    range: std::ops::Range<usize>,
-    theme: Theme,
-) -> Line<'static> {
-    let mut spans = Vec::new();
-    let start = range.start;
-    for i in range {
-        if i > start {
-            spans.push(Span::raw(" ".repeat(CONFIRM_BUTTON_GAP)));
-        }
-        let style = if i == 0 {
-            Style::default()
-                .bg(theme.accent)
-                .fg(theme.selection_fg)
-                .bold()
-        } else {
-            Style::default().fg(theme.accent).bold()
-        };
-        spans.push(Span::styled(confirm_chip_text(&choices[i]), style));
-    }
-    Line::from(spans).alignment(Alignment::Center)
 }
 
 /// Clears an overlay's bounding area, padding any double-width character that

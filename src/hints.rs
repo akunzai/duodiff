@@ -1,15 +1,18 @@
-//! On-screen key hints as lines whose parts know what a click on them does.
+//! On-screen key hints, links, and dialog choices as lines whose parts know
+//! what a click on them does.
 //!
 //! The painter in `ui` draws these lines and `layout::hit_test` resolves a
-//! column against the same ones, so a hint is clickable exactly where it is
+//! position against the same ones, so a part is clickable exactly where it is
 //! painted.
 
 use crate::commands::Command;
+use crate::help::HelpLine;
 use crate::theme::Theme;
 use crate::ui::{spinner_char, text_input_spans};
-use crate::view::{FooterRow, FooterView};
+use crate::view::{ConfirmChoiceView, FooterRow, FooterView, TopBarView};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::style::{Color, Style};
+use ratatui::layout::{Alignment, Position, Rect};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
 /// What clicking a hint does.
@@ -32,18 +35,35 @@ impl Hint {
     }
 }
 
-/// A left-aligned line of text, some of it clickable.
-#[derive(Clone, Debug, Default)]
-pub struct HintLine<'a> {
-    parts: Vec<(Span<'a>, Option<Hint>)>,
+/// A line of text, some of it clickable: such a part carries the `T` that says
+/// what was clicked.
+#[derive(Clone, Debug)]
+pub struct HintLine<'a, T = Hint> {
+    parts: Vec<(Span<'a>, Option<T>)>,
+    alignment: Alignment,
 }
 
-impl<'a> HintLine<'a> {
+impl<T> Default for HintLine<'_, T> {
+    fn default() -> Self {
+        Self::aligned(Alignment::Left)
+    }
+}
+
+impl<T> HintLine<'_, T> {
+    fn aligned(alignment: Alignment) -> Self {
+        Self {
+            parts: Vec::new(),
+            alignment,
+        }
+    }
+}
+
+impl<'a, T: Copy> HintLine<'a, T> {
     fn text(&mut self, span: impl Into<Span<'a>>) {
         self.parts.push((span.into(), None));
     }
 
-    fn hint(&mut self, span: impl Into<Span<'a>>, hint: Hint) {
+    fn hint(&mut self, span: impl Into<Span<'a>>, hint: T) {
         self.parts.push((span.into(), Some(hint)));
     }
 
@@ -54,18 +74,33 @@ impl<'a> HintLine<'a> {
             .sum()
     }
 
-    /// The hint painted `column` columns into the line.
-    pub fn at(&self, column: u16) -> Option<Hint> {
-        let mut end = 0;
+    /// What the part painted at `at` stands for, with the line painted into
+    /// the one-row `area`. The line starts where ratatui aligns it.
+    pub fn at(&self, area: Rect, at: Position) -> Option<T> {
+        if !area.contains(at) {
+            return None;
+        }
+        let room = usize::from(area.width);
+        let mut end = match self.alignment {
+            Alignment::Left => 0,
+            Alignment::Center => (room / 2).saturating_sub(self.width() / 2),
+            Alignment::Right => room.saturating_sub(self.width()),
+        };
+        let column = usize::from(at.x - area.x);
+        if column < end {
+            return None;
+        }
         self.parts
             .iter()
             .find(|(span, _)| {
                 end += crate::wrap::display_width(&span.content);
-                usize::from(column) < end
+                column < end
             })
             .and_then(|(_, hint)| *hint)
     }
+}
 
+impl HintLine<'_> {
     /// `(command, label)` hints, each keyed from the keymap; a command with no
     /// key drops out rather than showing a stale or empty key cell (Issue #339).
     fn commands(
@@ -91,10 +126,81 @@ impl<'a> HintLine<'a> {
     }
 }
 
-impl<'a> From<HintLine<'a>> for Line<'a> {
-    fn from(line: HintLine<'a>) -> Self {
-        Line::from_iter(line.parts.into_iter().map(|(span, _)| span))
+impl<'a, T> From<HintLine<'a, T>> for Line<'a> {
+    fn from(line: HintLine<'a, T>) -> Self {
+        Line::from_iter(line.parts.into_iter().map(|(span, _)| span)).alignment(line.alignment)
     }
+}
+
+/// The top bar's Config and Help links, each naming the key that triggers it
+/// (Issue #339). The default keys sit inside the word, as in `(C)onfig`; any
+/// other shows as `Config (x)`, and a Command with no key as its bare label.
+pub fn top_bar_links(view: &TopBarView) -> HintLine<'static, Command> {
+    let key_style = Style::default().fg(view.theme.accent).bold();
+    let label_style = Style::default().fg(view.theme.muted);
+    let mut line = HintLine::aligned(Alignment::Right);
+    for (command, key, default_key, rest, label) in [
+        (Command::Config, &view.config_key, "C", "onfig", "Config"),
+        (Command::Help, &view.help_key, "?", "Help", "Help"),
+    ] {
+        line.text(if command == Command::Config {
+            " "
+        } else {
+            "  "
+        });
+        let (before, after) = match key.as_deref() {
+            Some(key) if key == default_key => ("(".to_string(), format!("){rest}")),
+            Some(_) => (format!("{label} ("), ")".to_string()),
+            None => (label.to_string(), String::new()),
+        };
+        line.hint(Span::styled(before, label_style), command);
+        if let Some(key) = key {
+            line.hint(Span::styled(key.clone(), key_style), command);
+        }
+        line.hint(Span::styled(after, label_style), command);
+    }
+    line.text(" ");
+    line
+}
+
+/// One centered row of a confirmation's choices, each by its index into
+/// `choices`. The first is what Enter picks, so it carries the default's
+/// emphasis rather than leaving the default invisible.
+pub fn confirm_choices(
+    choices: &[ConfirmChoiceView<'_>],
+    row: std::ops::Range<usize>,
+    theme: Theme,
+) -> HintLine<'static, usize> {
+    let mut line = HintLine::aligned(Alignment::Center);
+    for i in row {
+        if !line.parts.is_empty() {
+            line.text(" ".repeat(crate::layout::CONFIRM_BUTTON_GAP));
+        }
+        let style = if i == 0 {
+            Style::default().bg(theme.accent).fg(theme.selection_fg)
+        } else {
+            Style::default().fg(theme.accent)
+        };
+        let text = crate::layout::confirm_chip_text(&choices[i]);
+        line.hint(Span::styled(text, style.bold()), i);
+    }
+    line
+}
+
+/// A line of a Help topic; the repository URL is its only clickable part.
+pub fn help_line(line: &HelpLine, theme: Theme) -> HintLine<'_, ()> {
+    let mut painted = HintLine::default();
+    match line {
+        HelpLine::Text(text) => painted.text(text.as_str()),
+        HelpLine::Link(url) => {
+            painted.text("  ");
+            let style = Style::default()
+                .fg(theme.fg)
+                .add_modifier(Modifier::UNDERLINED);
+            painted.hint(Span::styled(url.as_str(), style), ());
+        }
+    }
+    painted
 }
 
 /// A footer row that carries hints, `width` columns wide; empty for a row that
