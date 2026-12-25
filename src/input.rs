@@ -4,6 +4,7 @@ use crate::app::{self, App};
 use crate::event::AppEvent;
 use crate::hints::Hint;
 use crate::keymap::{Gesture, KeyAction};
+use crate::side::Side;
 use crossterm::event::{KeyCode, KeyEvent, MouseEvent, MouseEventKind};
 use ratatui::Terminal;
 
@@ -506,11 +507,23 @@ where
                 run_command(crate::commands::Command::Back, app, terminal, commands)?;
             }
             Some(HitTarget::InlinePanel) => app.focus_inline_panel(),
-            Some(HitTarget::DiffLine(line)) => {
+            // One click picks the change block; a double-click takes the side
+            // it lands on, staging that block over the other side.
+            Some(HitTarget::DiffLine(side, line)) => {
                 if app.view_mode() == app::ViewMode::DirectoryTree {
                     app.focus_inline_panel();
                 }
-                app.diff_mut().select_hunk_at(line);
+                if let Some(hunk) = app.diff_mut().select_hunk_at(line) {
+                    if app.note_hunk_click(side, hunk) {
+                        let command = match side {
+                            Side::Left => crate::commands::Command::StageLeftToRight,
+                            Side::Right => crate::commands::Command::StageRightToLeft,
+                        };
+                        run_command(command, app, terminal, commands)?;
+                        // Another block may be under the pointer now.
+                        app.guard_clicks();
+                    }
+                }
             }
             // The second click of a double-click would only undo the first.
             Some(HitTarget::TreeMarker(idx)) => {
@@ -580,7 +593,7 @@ where
                 }
                 return Ok(());
             }
-            let over_panel = matches!(hit, Some(HitTarget::InlinePanel | HitTarget::DiffLine(_)));
+            let over_panel = matches!(hit, Some(HitTarget::InlinePanel | HitTarget::DiffLine(..)));
             match (app.view_mode(), down) {
                 // The wheel scrolls what it is over, focused or not.
                 (app::ViewMode::DirectoryTree, true) if over_panel => app.diff_mut().scroll_down(),
@@ -2028,6 +2041,65 @@ mod tests {
 
     /// Clicking a change block, on the Screen or in the Inline panel, makes it
     /// the one that is staged; a click between blocks leaves it as it was.
+    #[tokio::test]
+    async fn double_clicking_a_change_block_stages_the_side_clicked() {
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        std::fs::write(left.path().join("a.txt"), "L1\nsame\nL2\n").unwrap();
+        std::fs::write(right.path().join("a.txt"), "R1\nsame\nR2\n").unwrap();
+        for inline in [false, true] {
+            for (text, side, staged) in [
+                ("L2", Side::Right, ["R1", "same", "L2"]),
+                ("R2", Side::Left, ["L1", "same", "R2"]),
+            ] {
+                let mut app = App::new(left.path().into(), right.path().into());
+                app.directory_tree_mut()
+                    .set_flat_rows(vec![crate::app::FlatRow {
+                        state: crate::diff::DiffState::DifferentSameTime,
+                        left: Some(crate::test_support::file_info(false)),
+                        right: Some(crate::test_support::file_info(false)),
+                        ..crate::test_support::flat_row("a.txt")
+                    }]);
+                app.apply_filter();
+                let (mut terminal, mut commands) = click_fixture();
+                if inline {
+                    app.toggle_inline_file_diff();
+                    app.prepare_tree_viewport(20, true);
+                    app.sync_inline_file_diff();
+                } else {
+                    run_command(
+                        crate::commands::Command::BuiltinDiff,
+                        &mut app,
+                        &mut terminal,
+                        &mut commands,
+                    )
+                    .unwrap();
+                }
+                app.finish_file_diff_load();
+
+                click_text(text, &mut app, &mut terminal, &mut commands).await;
+                assert!(!app.diff().is_dirty(), "one click only picks");
+                assert_eq!(app.diff().cursor_line(), 2, "the cursor follows");
+                app.lift_click_guard();
+                click_text(text, &mut app, &mut terminal, &mut commands).await;
+                assert_eq!(
+                    app.diff().buffer(side).lines,
+                    staged,
+                    "inline: {inline}, {text}"
+                );
+                assert!(app.confirm_modal().is_none(), "nothing is saved yet");
+            }
+        }
+
+        // Two blocks clicked in quick succession are two picks.
+        let mut app = App::new(left.path().into(), right.path().into());
+        assert!(!app.note_hunk_click(Side::Left, 0));
+        assert!(!app.note_hunk_click(Side::Left, 2));
+        assert!(!app.note_hunk_click(Side::Right, 2));
+        assert!(app.note_hunk_click(Side::Right, 2));
+        assert!(!app.note_hunk_click(Side::Right, 2), "a third starts over");
+    }
+
     #[tokio::test]
     async fn clicking_a_change_block_makes_it_the_one_staged() {
         let left = tempfile::tempdir().unwrap();

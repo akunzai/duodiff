@@ -511,6 +511,8 @@ pub struct DiffView<'a> {
     pub loading: bool,
     /// Where `rows` starts among all the diff's rows.
     pub first_row: usize,
+    /// The line the cursor is on, counted from the top one shown.
+    pub cursor_line: usize,
     /// How many of the first row's wrapped rows are scrolled off the top.
     pub skip: usize,
     /// The change hunks, as ranges of all the diff's rows.
@@ -1109,6 +1111,7 @@ pub(crate) fn diff(app: &App) -> DiffView<'_> {
         rows: &diff.rows()[window.clone()],
         loading: app.diff_loading().in_progress(),
         first_row: window.start,
+        cursor_line: diff.cursor_line(),
         skip,
         hunks: diff.hunks(),
         wrap: diff.wrap(),

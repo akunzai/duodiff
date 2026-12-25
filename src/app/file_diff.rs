@@ -348,6 +348,12 @@ impl FileDiffState {
             .map_or(self.scroll, |row| self.index.start(row))
     }
 
+    /// The line the cursor is painted on, counted from the top one shown; a
+    /// hunk that starts above it is marked there.
+    pub(crate) fn cursor_line(&self) -> usize {
+        self.cursor().saturating_sub(self.scroll)
+    }
+
     /// Stage the change hunk under the cursor in `direction`, then park the
     /// cursor on the next change block. Returns whether a buffer changed; an
     /// error when no change block is under the cursor.
@@ -574,16 +580,17 @@ impl FileDiffState {
 
     /// Put the cursor on the change hunk painted `line` lines below the top of
     /// the panes, without scrolling, so `[`/`]` stage it and `N`/`P` move on
-    /// from it. A line outside every hunk changes nothing.
-    pub(crate) fn select_hunk_at(&mut self, line: usize) {
+    /// from it, and return its first row. A line outside every hunk changes
+    /// nothing.
+    pub(crate) fn select_hunk_at(&mut self, line: usize) -> Option<usize> {
         let physical = self.scroll + line;
         if physical >= self.index.physical_rows() {
-            return;
+            return None;
         }
         let row = self.index.row_at(physical);
-        if let Some(hunk) = self.index.hunks().iter().find(|hunk| hunk.contains(&row)) {
-            self.nav_row = Some(hunk.start);
-        }
+        let hunk = self.index.hunks().iter().find(|hunk| hunk.contains(&row))?;
+        self.nav_row = Some(hunk.start);
+        self.nav_row
     }
 
     /// Set the vertical scroll offset directly, for tests to seed a position.

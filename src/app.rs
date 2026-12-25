@@ -153,6 +153,8 @@ pub struct App {
     confirm_modal: Option<ConfirmModal>,
     /// When [`App::guard_clicks`] was last called.
     clicks_guarded_at: Option<Instant>,
+    /// The side and first row of the change block last clicked, and when.
+    last_hunk_click: Option<(Side, usize, Instant)>,
     /// The cell the mouse was last over, `None` until it moves.
     pointer: Option<ratatui::layout::Position>,
     /// Transient status toast: (message, is_error, created_at)
@@ -223,6 +225,7 @@ impl App {
             palette: PaletteState::default(),
             confirm_modal: None,
             clicks_guarded_at: None,
+            last_hunk_click: None,
             pointer: None,
             status_message,
             directory_tree: DirectoryTreeState::default(),
@@ -1171,6 +1174,19 @@ impl App {
     /// cannot press what the first half, or a new dialog, put under it.
     pub(crate) fn guard_clicks(&mut self) {
         self.clicks_guarded_at = Some(Instant::now());
+    }
+
+    /// Record a click on `side` of the change block starting at row `hunk`;
+    /// `true` when it makes a double-click there.
+    pub(crate) fn note_hunk_click(&mut self, side: Side, hunk: usize) -> bool {
+        let double = self
+            .last_hunk_click
+            .take()
+            .is_some_and(|(s, h, at)| (s, h) == (side, hunk) && at.elapsed() < DOUBLE_CLICK);
+        if !double {
+            self.last_hunk_click = Some((side, hunk, Instant::now()));
+        }
+        double
     }
 
     /// Follow the mouse, so the frame can mark the button under it.

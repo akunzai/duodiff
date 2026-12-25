@@ -380,12 +380,12 @@ impl DiffLayout {
     }
 
     /// The line of either pane painted at `at`, counted from the top one.
-    fn line_at(&self, at: Position) -> Option<usize> {
-        [self.left, self.right]
+    fn line_at(&self, at: Position) -> Option<HitTarget> {
+        [(Side::Left, self.left), (Side::Right, self.right)]
             .into_iter()
-            .map(inner)
-            .find(|text| text.contains(at))
-            .map(|text| usize::from(at.y - text.y))
+            .map(|(side, pane)| (side, inner(pane)))
+            .find(|(_, text)| text.contains(at))
+            .map(|(side, text)| HitTarget::DiffLine(side, usize::from(at.y - text.y)))
     }
 }
 
@@ -838,9 +838,9 @@ pub enum HitTarget {
     TreeRow(usize),
     /// The disclosure marker of the directory at this index into the rows.
     TreeMarker(usize),
-    /// A line of a File Diff pane, counted from the top one shown, on the
+    /// A line of that side's File Diff pane, counted from the top one shown, on the
     /// Screen or in the Inline panel; may be past the diff's end.
-    DiffLine(usize),
+    DiffLine(Side, usize),
     /// The inline File Diff panel below the tree panes, but on no diff line.
     InlinePanel,
     /// An index into the Config rows.
@@ -955,7 +955,7 @@ pub fn hit_test(screen: &ScreenView<'_>, area: Rect, column: u16, row: u16) -> O
             let layout = tree_layout(&view.layout_inputs, area);
             if let Some(panel) = layout.inline.filter(|panel| panel.area.contains(at)) {
                 let line = panel.diff.and_then(|diff| diff.line_at(at));
-                return Some(line.map_or(HitTarget::InlinePanel, HitTarget::DiffLine));
+                return Some(line.unwrap_or(HitTarget::InlinePanel));
             }
             // Rows span the full width: both panes and the indicator between
             // them show the same row.
@@ -992,7 +992,7 @@ pub fn hit_test(screen: &ScreenView<'_>, area: Rect, column: u16, row: u16) -> O
             if close_button_contains(layout.right, at) {
                 return Some(HitTarget::ScreenClose);
             }
-            layout.line_at(at).map(HitTarget::DiffLine)
+            layout.line_at(at)
         }
         BaseScreenView::Config(view) => {
             let body = config_layout(view.footer.height(), area).body;

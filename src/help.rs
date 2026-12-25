@@ -339,7 +339,9 @@ Actions
             "  Left Click     select the clicked row, or press a footer key hint,
                  a dialog's choice, [x], or a top bar link
   Click \u{25b8} or \u{25be}   expand or collapse that directory
-  Click a change make it the block that [ and ] stage
+  Click a change make it the active block, marked \u{25ba}
+  Double-click a change
+                 stage the side you click over the other side
   Hover          the button under the pointer is highlighted
   Right Click    select a row and open the Command Palette
   Double Click   open diff view for a file, or expand/collapse a directory
