@@ -387,14 +387,24 @@ where
     }
 
     // Confirm and the exclusion editor capture the mouse as handle_key
-    // captures keys: only the Confirm close button acts.
-    if matches!(hit, Some(HitTarget::Modal | HitTarget::ConfirmClose)) {
-        if mouse.kind == MouseEventKind::Down(crossterm::event::MouseButton::Left)
-            && hit == Some(HitTarget::ConfirmClose)
-        {
+    // captures keys: only the Confirm close button and choices act.
+    if matches!(
+        hit,
+        Some(HitTarget::Modal | HitTarget::ConfirmClose | HitTarget::ConfirmChoice(_))
+    ) {
+        let left_click = mouse.kind == MouseEventKind::Down(crossterm::event::MouseButton::Left);
+        let chosen = match hit {
+            Some(HitTarget::ConfirmClose) => Some(app::ConfirmAction::Cancel),
+            Some(HitTarget::ConfirmChoice(idx)) if !app.click_guarded() => app
+                .confirm_modal()
+                .and_then(|modal| modal.choices.get(idx))
+                .map(|choice| choice.action.clone()),
+            _ => None,
+        };
+        if let Some(action) = chosen.filter(|_| left_click) {
             let outcome = commands.execute(
                 app,
-                crate::commands::Invocation::Confirmation(app::ConfirmAction::Cancel),
+                crate::commands::Invocation::Confirmation(action),
                 terminal,
             )?;
             present_command_outcome(app, outcome);
@@ -455,6 +465,7 @@ where
                 HitTarget::Palette
                 | HitTarget::Modal
                 | HitTarget::ConfirmClose
+                | HitTarget::ConfirmChoice(_)
                 | HitTarget::Loading,
             )
             | None => {}
@@ -1654,6 +1665,93 @@ mod tests {
                 "{view_mode:?}: dismissing the modal via the close glyph must not itself change the view mode"
             );
         }
+    }
+
+    /// Left-click the first cell where `text` is painted.
+    async fn click_text(
+        text: &str,
+        app: &mut App,
+        terminal: &mut Terminal<ratatui::backend::TestBackend>,
+        commands: &mut crate::commands::Commands,
+    ) {
+        let area = terminal.size().unwrap().into();
+        crate::view::prepare_frame(app, area);
+        let screen = crate::view::assemble(app);
+        terminal.draw(|f| crate::ui::draw(f, &screen)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let symbols: Vec<String> = text.chars().map(String::from).collect();
+        let at = area
+            .positions()
+            .find(|at| {
+                symbols.iter().zip(at.x..).all(|(symbol, x)| {
+                    buffer
+                        .cell((x, at.y))
+                        .is_some_and(|cell| cell.symbol() == symbol)
+                })
+            })
+            .unwrap_or_else(|| panic!("{text:?} is not on screen: {buffer:?}"));
+        handle_mouse_with_commands(
+            MouseEvent {
+                kind: MouseEventKind::Down(crossterm::event::MouseButton::Left),
+                column: at.x,
+                row: at.y,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            },
+            app,
+            terminal,
+            commands,
+        )
+        .await
+        .unwrap();
+    }
+
+    fn click_fixture() -> (
+        Terminal<ratatui::backend::TestBackend>,
+        crate::commands::Commands,
+    ) {
+        let (tx, _rx) = tokio::sync::mpsc::channel(8);
+        (
+            Terminal::new(ratatui::backend::TestBackend::new(100, 40)).unwrap(),
+            crate::commands::Commands::new(tx),
+        )
+    }
+
+    /// A click on a choice answers the dialog, but not one landing right as
+    /// the dialog appears: that is the rest of the double-click that opened it.
+    #[tokio::test]
+    async fn clicking_a_confirm_choice_answers_it_once_the_dialog_has_settled() {
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        std::fs::write(left.path().join("a.txt"), "left").unwrap();
+        std::fs::write(right.path().join("a.txt"), "right").unwrap();
+        let read = || std::fs::read_to_string(right.path().join("a.txt")).unwrap();
+        let mut app = App::new(left.path().into(), right.path().into());
+        app.directory_tree_mut()
+            .set_flat_rows(vec![crate::app::FlatRow {
+                relative_path: "a.txt".into(),
+                name: "a.txt".into(),
+                state: crate::diff::DiffState::DifferentSameTime,
+                left: Some(crate::test_support::file_info(false)),
+                right: Some(crate::test_support::file_info(false)),
+                ..Default::default()
+            }]);
+        app.apply_filter();
+        let (mut terminal, mut commands) = click_fixture();
+        let copy = crate::commands::Command::CopyLeftToRight;
+
+        run_command(copy, &mut app, &mut terminal, &mut commands).unwrap();
+        click_text("[Y]", &mut app, &mut terminal, &mut commands).await;
+        assert!(app.confirm_modal().is_some(), "too soon to be aimed at it");
+        app.lift_click_guard();
+        click_text("[N]", &mut app, &mut terminal, &mut commands).await;
+        assert!(app.confirm_modal().is_none());
+        assert_eq!(read(), "right");
+
+        run_command(copy, &mut app, &mut terminal, &mut commands).unwrap();
+        app.lift_click_guard();
+        click_text("[Y]", &mut app, &mut terminal, &mut commands).await;
+        assert!(app.confirm_modal().is_none());
+        assert_eq!(read(), "left");
     }
 
     #[tokio::test]

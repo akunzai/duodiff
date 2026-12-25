@@ -670,6 +670,39 @@ pub struct ConfirmLayout {
     pub rows: Vec<ConfirmRow>,
 }
 
+impl ConfirmLayout {
+    /// The choice whose chip is painted at `at`, by index into
+    /// [`ConfirmView::choices`]. A row of chips is centered as ratatui centers
+    /// a line, and one the popup has no room for is not painted.
+    pub fn choice_at(&self, choices: &[ConfirmChoiceView<'_>], at: Position) -> Option<usize> {
+        let body = Rect {
+            x: self.popup.x + 1 + CONFIRM_PAD_X,
+            y: self.popup.y + 1 + CONFIRM_PAD_Y,
+            width: self.popup.width.saturating_sub(2 + 2 * CONFIRM_PAD_X),
+            height: self.popup.height.saturating_sub(2 + 2 * CONFIRM_PAD_Y),
+        };
+        if !body.contains(at) {
+            return None;
+        }
+        let ConfirmRow::Choices(range) = self.rows.get(usize::from(at.y - body.y))? else {
+            return None;
+        };
+        let width = |i: usize| crate::wrap::display_width(&confirm_chip_text(&choices[i]));
+        let row_width =
+            range.clone().map(width).sum::<usize>() + CONFIRM_BUTTON_GAP * (range.len() - 1);
+        let column = usize::from(at.x - body.x);
+        let mut start = (usize::from(body.width) / 2).saturating_sub(row_width / 2);
+        for i in range.clone() {
+            let end = start + width(i);
+            if (start..end).contains(&column) {
+                return Some(i);
+            }
+            start = end + CONFIRM_BUTTON_GAP;
+        }
+        None
+    }
+}
+
 pub fn confirm_layout(view: &ConfirmView<'_>, area: Rect) -> ConfirmLayout {
     let width = (area.width * 3 / 4)
         .clamp(CONFIRM_MIN_WIDTH, CONFIRM_MAX_WIDTH)
@@ -759,6 +792,8 @@ pub enum HitTarget {
     /// A progress popup with no mouse action; do not click the rows beneath it.
     Loading,
     ConfirmClose,
+    /// An index into the Confirm dialog's choices.
+    ConfirmChoice(usize),
     TopBarLink(Command),
     /// Inside the Command Palette but on nothing clickable.
     Palette,
@@ -786,11 +821,13 @@ pub enum HitTarget {
 pub fn hit_test(screen: &ScreenView<'_>, area: Rect, column: u16, row: u16) -> Option<HitTarget> {
     let at = Position::new(column, row);
     if let Some(confirm) = &screen.confirm {
-        let popup = confirm_layout(confirm, area).popup;
-        return Some(if close_button_contains(popup, at) {
+        let layout = confirm_layout(confirm, area);
+        return Some(if close_button_contains(layout.popup, at) {
             HitTarget::ConfirmClose
         } else {
-            HitTarget::Modal
+            layout
+                .choice_at(&confirm.choices, at)
+                .map_or(HitTarget::Modal, HitTarget::ConfirmChoice)
         });
     }
     if let BaseScreenView::Config(config) = &screen.base {
@@ -1136,6 +1173,49 @@ mod tests {
         // Every other position, the top bar included, is absorbed.
         for (x, y) in [(0, 0), (75, 0), (popup.x, popup.y), (40, 23)] {
             assert_eq!(hit(&screen, Position::new(x, y)), Some(HitTarget::Modal));
+        }
+    }
+
+    /// Every painted cell of a choice chip, and no other cell, picks that
+    /// choice, on one row or wrapped onto several.
+    #[test]
+    fn a_painted_choice_chip_is_its_choice_target() {
+        let app = app_on(ViewMode::DirectoryTree);
+        let lines = vec!["To     /dst.txt".to_string()];
+        for labels in [
+            vec!["Copy", "Cancel"],
+            vec!["Save staged changes", "Discard staged changes", "Cancel"],
+        ] {
+            let mut screen = crate::view::assemble(&app);
+            screen.confirm = Some(ConfirmView {
+                title: "Confirm",
+                headline: "Replace the destination?",
+                lines: &lines,
+                choices: ('a'..)
+                    .zip(&labels)
+                    .map(|(key, label)| ConfirmChoiceView { key, label })
+                    .collect(),
+                theme: crate::theme::Theme::DARK,
+            });
+            let mut terminal = Terminal::new(TestBackend::new(AREA.width, AREA.height)).unwrap();
+            terminal.draw(|f| crate::ui::draw(f, &screen)).unwrap();
+            let buffer = terminal.backend().buffer();
+
+            let mut hits = vec![String::new(); labels.len()];
+            for at in AREA.positions() {
+                if let Some(HitTarget::ConfirmChoice(i)) = hit(&screen, at) {
+                    hits[i].push_str(buffer[at].symbol());
+                }
+            }
+            let chips: Vec<String> = screen
+                .confirm
+                .as_ref()
+                .unwrap()
+                .choices
+                .iter()
+                .map(confirm_chip_text)
+                .collect();
+            assert_eq!(hits, chips);
         }
     }
 

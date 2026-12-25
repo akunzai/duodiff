@@ -126,6 +126,9 @@ struct Root {
     ignore: IgnoreMatcher,
 }
 
+/// Two clicks closer together than this are one double-click.
+pub(crate) const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(400);
+
 pub struct App {
     roots: Pair<Root>,
     /// The file pair named on the command line, when the session compares two
@@ -148,6 +151,9 @@ pub struct App {
     config: ConfigState,
     palette: PaletteState,
     confirm_modal: Option<ConfirmModal>,
+    /// When a click could last have put something clickable under the pointer;
+    /// see [`App::click_guarded`].
+    popup_shown_at: Option<Instant>,
     /// Transient status toast: (message, is_error, created_at)
     status_message: Option<(String, bool, Instant)>,
     directory_tree: DirectoryTreeState,
@@ -215,6 +221,7 @@ impl App {
             config: ConfigState::default(),
             palette: PaletteState::default(),
             confirm_modal: None,
+            popup_shown_at: None,
             status_message,
             directory_tree: DirectoryTreeState::default(),
             // A session starts on the left pane.
@@ -1150,6 +1157,25 @@ impl App {
     /// the renderer draws (ADR-0003).
     pub(crate) fn show_confirm(&mut self, modal: ConfirmModal) {
         self.confirm_modal = Some(modal);
+        self.guard_clicks();
+    }
+
+    /// Ignore clicks on the popup just shown for a moment, so the second half
+    /// of a double-click cannot press a button that appeared under it.
+    pub(crate) fn guard_clicks(&mut self) {
+        self.popup_shown_at = Some(Instant::now());
+    }
+
+    /// Whether a popup is too new for a click on it to have been aimed at it.
+    pub(crate) fn click_guarded(&self) -> bool {
+        self.popup_shown_at
+            .is_some_and(|shown| shown.elapsed() < DOUBLE_CLICK)
+    }
+
+    /// Let clicks through at once, for tests that do not wait out the guard.
+    #[cfg(test)]
+    pub(crate) fn lift_click_guard(&mut self) {
+        self.popup_shown_at = None;
     }
 
     /// Open a yes/no confirmation with a single body line, for tests that need
