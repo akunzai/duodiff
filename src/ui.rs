@@ -27,9 +27,7 @@ use config::draw_config_screen;
 pub use file_diff::draw_diff_content;
 use help::draw_help_screen;
 use overlay::{draw_confirm_content, draw_palette_content, ClearOverlay};
-use tree::{
-    detail_line, draw_inline_panel, draw_tree_content, filter_input_line, format_tree_summary,
-};
+use tree::{detail_line, draw_inline_panel, draw_tree_content, format_tree_summary};
 
 /// Format a `SystemTime` as a UTC datetime string (`YYYY-MM-DD HH:MM:SS UTC`).
 /// Uses UTC everywhere so we do not need platform-specific localtime (no `libc`).
@@ -107,7 +105,7 @@ fn format_size(bytes: u64) -> String {
 /// position, so multi-byte CJK text and mid-string editing show the cursor correctly.
 /// `cursor_style` is the caller's accent colour; the cursor block always reverses video
 /// regardless, so it stays visible over any text colour.
-fn text_input_spans(
+pub(crate) fn text_input_spans(
     input: &crate::text_input::TextInput,
     cursor_style: Style,
 ) -> Vec<Span<'static>> {
@@ -331,55 +329,9 @@ fn footer_line<'a>(row: &FooterRow<'a>, view: &FooterView<'a>, width: usize) -> 
             ))
         }
         FooterRow::Detail(row) => detail_line(*row, width, theme),
-        FooterRow::FilterInput { input, diffs_only } => {
-            filter_input_line(input, *diffs_only, width, theme)
-        }
-        FooterRow::Filter {
-            pattern,
-            diffs_only,
-        } => {
-            // `Esc`/`Backspace` clear the committed filter directly in the adapter and
-            // stay literal; `/` re-opens it and names the Filter command's real key.
-            let edit_hint = match view.keymap.key_phrase(crate::commands::Command::Filter) {
-                Some(key) => format!("  ({key}:edit, Esc/Backspace:clear)"),
-                None => "  (Esc/Backspace:clear)".to_string(),
-            };
-            let mut spans = vec![
-                Span::styled(" Filter: ", Style::default().fg(theme.warn).bold()),
-                Span::raw(*pattern),
-                Span::styled(edit_hint, Style::default().fg(theme.dim)),
-            ];
-            if *diffs_only {
-                spans.push(Span::styled(
-                    "  [diffs only]",
-                    Style::default().fg(theme.accent),
-                ));
-            }
-            Line::from(spans)
-        }
         FooterRow::Summary(summary) => Line::from(Span::styled(
             format_tree_summary(*summary, width),
             Style::default().fg(theme.muted),
-        )),
-        FooterRow::Staged { can_undo } => {
-            use crate::commands::Command;
-            let mut items = vec![(Command::SaveStaged, "save")];
-            if *can_undo {
-                items.push((Command::UndoStaged, "undo"));
-            }
-            items.push((Command::Back, "back"));
-            Line::from(hinted_items(view.keymap, &items, theme.warn))
-        }
-        FooterRow::LoadingFileDiff {
-            seconds,
-            spinner_frame,
-        } => Line::from(Span::styled(
-            format!(
-                " {} Loading file diff… ({seconds}s) · {} Back",
-                spinner_char(*spinner_frame),
-                view.keymap.hint(crate::commands::Command::Back)
-            ),
-            Style::default().fg(theme.dim),
         )),
         FooterRow::Scanning {
             count,
@@ -396,67 +348,16 @@ fn footer_line<'a>(row: &FooterRow<'a>, view: &FooterView<'a>, width: usize) -> 
                 Style::default().fg(theme.warn).bold(),
             ))
         }
-        FooterRow::Palette {
-            change_keys,
-            right_click,
-        } => {
-            use crate::commands::Command;
-            let mut spans = Vec::new();
-            if *change_keys {
-                spans.extend(hinted_items(
-                    view.keymap,
-                    &[
-                        (Command::NextChange, "Next"),
-                        (Command::PrevChange, "Prev"),
-                        (Command::StageRightToLeft, "Hunk←"),
-                        (Command::StageLeftToRight, "Hunk→"),
-                    ],
-                    theme.accent,
-                ));
-                if !spans.is_empty() {
-                    spans.push(Span::raw("  ·  "));
-                }
-            }
-            spans.extend([
-                Span::styled(" ; ", Style::default().fg(theme.accent).bold()),
-                Span::raw("or"),
-                Span::styled(" Ctrl+p ", Style::default().fg(theme.accent).bold()),
-                Span::raw(if *right_click {
-                    "Command Palette  ·  right-click anywhere"
-                } else {
-                    "Command Palette"
-                }),
-            ]);
-            Line::from(spans)
-        }
         FooterRow::Update { version } => Line::from(Span::styled(
             crate::upgrade::update_hint(version, view.install_method),
             Style::default().fg(theme.warn).bold(),
         )),
+        FooterRow::FilterInput { .. }
+        | FooterRow::Filter { .. }
+        | FooterRow::Staged { .. }
+        | FooterRow::LoadingFileDiff { .. }
+        | FooterRow::Palette { .. } => crate::hints::footer_row(row, view, width).into(),
     }
-}
-
-/// `(command, label)` hints, each keyed from the keymap; a command with no
-/// key drops out rather than showing a stale or empty key cell (Issue #339).
-fn hinted_items(
-    keymap: &crate::keymap::Keymap,
-    items: &[(crate::commands::Command, &'static str)],
-    color: Color,
-) -> Vec<Span<'static>> {
-    let bound: Vec<(String, &'static str)> = items
-        .iter()
-        .filter_map(|(command, label)| keymap.key_phrase(*command).map(|key| (key, *label)))
-        .collect();
-    let mut spans = Vec::new();
-    for (i, (key, label)) in bound.iter().enumerate() {
-        spans.push(Span::styled(
-            format!(" {key} "),
-            Style::default().fg(color).bold(),
-        ));
-        let sep = if i + 1 < bound.len() { "  ·  " } else { "" };
-        spans.push(Span::raw(format!("{label}{sep}")));
-    }
-    spans
 }
 
 /// Paint the `[x]` close button in the top-right of `area`, where

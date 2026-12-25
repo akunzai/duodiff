@@ -7,6 +7,7 @@
 //! row's position from its own count of lines.
 
 use crate::commands::Command;
+use crate::hints::Hint;
 use crate::view::{
     BaseScreenView, ConfigRowView, ConfigView, ConfirmChoiceView, ConfirmView, HelpTopicView,
     HelpView, ScreenView,
@@ -812,6 +813,8 @@ pub enum HitTarget {
     /// An index into the Help topic index.
     HelpTopic(usize),
     RepositoryLink,
+    /// A key hint in the footer.
+    Hint(Hint),
 }
 
 /// Resolve `(column, row)` against `screen` painted into `area`, topmost first
@@ -858,11 +861,23 @@ pub fn hit_test(screen: &ScreenView<'_>, area: Rect, column: u16, row: u16) -> O
         return Some(HitTarget::Loading);
     }
 
-    let top_bar = match &screen.base {
-        BaseScreenView::DirectoryTree(view) => tree_layout(&view.layout_inputs, area).top_bar,
-        BaseScreenView::FileDiff(view) => diff_layout(&view.layout_inputs, area).top_bar,
-        BaseScreenView::Config(view) => config_layout(view.footer.height(), area).top_bar,
-        BaseScreenView::Help(view) => help_layout(view.footer.height(), area).top_bar,
+    let (top_bar, footer_area, footer) = match &screen.base {
+        BaseScreenView::DirectoryTree(view) => {
+            let layout = tree_layout(&view.layout_inputs, area);
+            (layout.top_bar, layout.footer, &view.footer)
+        }
+        BaseScreenView::FileDiff(view) => {
+            let layout = diff_layout(&view.layout_inputs, area);
+            (layout.top_bar, layout.footer, &view.footer)
+        }
+        BaseScreenView::Config(view) => {
+            let layout = config_layout(view.footer.height(), area);
+            (layout.top_bar, layout.footer, &view.footer)
+        }
+        BaseScreenView::Help(view) => {
+            let layout = help_layout(view.footer.height(), area);
+            (layout.top_bar, layout.footer, &view.footer)
+        }
     };
     if top_bar.contains(at) {
         let links = top_bar_links(
@@ -880,6 +895,12 @@ pub fn hit_test(screen: &ScreenView<'_>, area: Rect, column: u16, row: u16) -> O
     }
     if palette.is_some() {
         return Some(HitTarget::PaletteOutside);
+    }
+    if footer_area.contains(at) {
+        let row = footer.rows.get(usize::from(row - footer_area.y))?;
+        return crate::hints::footer_row(row, footer, usize::from(footer_area.width))
+            .at(column - footer_area.x)
+            .map(HitTarget::Hint);
     }
 
     match &screen.base {
@@ -1325,7 +1346,14 @@ mod tests {
         );
         // The bottom border and the footer below it are not rows.
         assert_eq!(hit(&screen, Position::new(3, body.bottom() - 1)), None);
-        assert_eq!(hit(&screen, Position::new(3, AREA.height - 1)), None);
+        assert_eq!(
+            hit(&screen, Position::new(3, AREA.height - 1)),
+            Some(HitTarget::Hint(Hint::OpenPalette))
+        );
+        assert_eq!(
+            hit(&screen, Position::new(AREA.width - 1, AREA.height - 1)),
+            None
+        );
     }
 
     /// A row that wraps onto several lines pushes every row after it down by

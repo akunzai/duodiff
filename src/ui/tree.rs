@@ -191,49 +191,6 @@ pub(super) fn detail_line(row: TreeRowView<'_>, width: usize, theme: Theme) -> L
     ])
 }
 
-/// The filter being typed, with as many of its key hints as fit.
-pub(super) fn filter_input_line(
-    input: &crate::text_input::TextInput,
-    diffs_only: bool,
-    width: usize,
-    theme: Theme,
-) -> Line<'static> {
-    let mut spans = vec![Span::styled(
-        " Filter: ",
-        Style::default().fg(theme.warn).bold(),
-    )];
-    spans.extend(text_input_spans(input, Style::default().fg(theme.warn)));
-    if diffs_only {
-        spans.push(Span::styled(
-            "  [diffs only]",
-            Style::default().fg(theme.accent),
-        ));
-    }
-
-    // Add filter hints with complete-unit truncation based on available width
-    let prefix_w = 9; // " Filter: "
-    let input_w = crate::wrap::display_width(&input.to_string()) + 1; // +1 for cursor
-    let badge_w = if diffs_only { 14 } else { 0 }; // "  [diffs only]"
-    let base_w = prefix_w + input_w + badge_w;
-
-    if width > base_w {
-        let avail = width - base_w;
-        let hints = if avail >= 46 {
-            Some("  Enter:apply · Esc:cancel · Ctrl+f:diffs only")
-        } else if avail >= 26 {
-            Some("  Enter:apply · Esc:cancel")
-        } else if avail >= 13 {
-            Some("  Enter:apply")
-        } else {
-            None
-        };
-        if let Some(hints) = hints {
-            spans.push(Span::styled(hints, Style::default().fg(theme.dim)));
-        }
-    }
-    Line::from(spans)
-}
-
 /// Paint the directory-tree content region (left / indicator / right panes).
 ///
 /// Does not touch top bar or footer — those stay on the [`draw`] shell.

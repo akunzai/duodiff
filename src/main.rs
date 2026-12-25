@@ -18,6 +18,7 @@ pub mod diff_view;
 pub mod event;
 pub mod fit;
 pub mod help;
+pub mod hints;
 pub mod ignore;
 pub mod input;
 pub mod keymap;

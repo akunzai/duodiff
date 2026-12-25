@@ -2,6 +2,7 @@
 use crate::app::{self, App};
 #[cfg(test)]
 use crate::event::AppEvent;
+use crate::hints::Hint;
 use crate::keymap::{Gesture, KeyAction};
 use crossterm::event::{KeyCode, KeyEvent, MouseEvent, MouseEventKind};
 use ratatui::Terminal;
@@ -414,6 +415,21 @@ where
 
     match mouse.kind {
         MouseEventKind::Down(crossterm::event::MouseButton::Left) => match hit {
+            // The rest of the double-click on the hint that opened the palette.
+            Some(
+                HitTarget::PaletteOutside | HitTarget::PaletteClose | HitTarget::PaletteItem(_),
+            ) if app.click_guarded() => {}
+            Some(HitTarget::Hint(hint)) => match hint {
+                Hint::Run(command) => run_command(command, app, terminal, commands)?,
+                Hint::OpenPalette => {
+                    app.open_palette();
+                    app.guard_clicks();
+                }
+                Hint::ClearFilter => app.directory_tree_mut().clear(),
+                Hint::Press(key) => {
+                    handle_key_with_commands(key, app, terminal, commands).await?;
+                }
+            },
             Some(HitTarget::TopBarLink(command)) => {
                 app.palette_mut().close();
                 run_top_bar_link(command, app, terminal, commands)?;
@@ -1752,6 +1768,94 @@ mod tests {
         click_text("[Y]", &mut app, &mut terminal, &mut commands).await;
         assert!(app.confirm_modal().is_none());
         assert_eq!(read(), "left");
+    }
+
+    /// Each footer hint of the Directory Tree does what its key does.
+    #[tokio::test]
+    async fn clicking_a_tree_footer_hint_does_what_its_key_does() {
+        let mut app = App::new("/left".into(), "/right".into());
+        app.directory_tree_mut().set_flat_rows(vec![
+            crate::test_support::flat_row("a.txt"),
+            crate::test_support::flat_row("b.txt"),
+        ]);
+        app.apply_filter();
+        let (mut terminal, mut commands) = click_fixture();
+
+        click_text("Command Palette", &mut app, &mut terminal, &mut commands).await;
+        assert!(app.palette_visible());
+        click_text("[x]", &mut app, &mut terminal, &mut commands).await;
+        assert!(app.palette_visible(), "the rest of a double-click");
+        app.lift_click_guard();
+        click_text("[x]", &mut app, &mut terminal, &mut commands).await;
+        assert!(!app.palette_visible());
+
+        run_command(
+            crate::commands::Command::Filter,
+            &mut app,
+            &mut terminal,
+            &mut commands,
+        )
+        .unwrap();
+        app.directory_tree_mut().input_mut().set("a");
+        click_text("Ctrl+f:diffs", &mut app, &mut terminal, &mut commands).await;
+        assert!(app.directory_tree().editing_diffs_only());
+        click_text("Ctrl+f:diffs", &mut app, &mut terminal, &mut commands).await;
+        assert!(!app.directory_tree().editing_diffs_only());
+        click_text("Enter:apply", &mut app, &mut terminal, &mut commands).await;
+        assert!(!app.directory_tree().active());
+        assert_eq!(app.directory_tree().pattern(), "a");
+
+        click_text("/:edit", &mut app, &mut terminal, &mut commands).await;
+        assert!(app.directory_tree().active());
+        app.directory_tree_mut().input_mut().set("b");
+        click_text("Esc:cancel", &mut app, &mut terminal, &mut commands).await;
+        assert!(!app.directory_tree().active());
+        assert_eq!(app.directory_tree().pattern(), "a");
+
+        click_text("Esc/Backspace", &mut app, &mut terminal, &mut commands).await;
+        assert_eq!(app.directory_tree().pattern(), "");
+        assert!(!app.should_quit());
+    }
+
+    /// File Diff's footer stages, undoes, and leaves through the same gate
+    /// as the keys it names.
+    #[tokio::test]
+    async fn clicking_a_file_diff_footer_hint_runs_its_command() {
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        std::fs::write(left.path().join("a.txt"), "same\nleft\n").unwrap();
+        std::fs::write(right.path().join("a.txt"), "same\nright\n").unwrap();
+        let mut app = App::new(left.path().into(), right.path().into());
+        app.directory_tree_mut()
+            .set_flat_rows(vec![crate::app::FlatRow {
+                relative_path: "a.txt".into(),
+                name: "a.txt".into(),
+                state: crate::diff::DiffState::DifferentSameTime,
+                left: Some(crate::test_support::file_info(false)),
+                right: Some(crate::test_support::file_info(false)),
+                ..Default::default()
+            }]);
+        app.apply_filter();
+        let (mut terminal, mut commands) = click_fixture();
+        run_command(
+            crate::commands::Command::BuiltinDiff,
+            &mut app,
+            &mut terminal,
+            &mut commands,
+        )
+        .unwrap();
+        app.finish_file_diff_load();
+
+        click_text("Next", &mut app, &mut terminal, &mut commands).await;
+        click_text("Hunk→", &mut app, &mut terminal, &mut commands).await;
+        assert!(app.diff().is_dirty());
+        click_text("undo", &mut app, &mut terminal, &mut commands).await;
+        assert!(!app.diff().is_dirty());
+
+        click_text("Hunk→", &mut app, &mut terminal, &mut commands).await;
+        click_text("back", &mut app, &mut terminal, &mut commands).await;
+        assert!(app.confirm_modal().is_some(), "staged edits ask first");
+        assert_eq!(app.view_mode(), app::ViewMode::FileDiff);
     }
 
     #[tokio::test]
