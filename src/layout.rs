@@ -1231,6 +1231,40 @@ mod tests {
         }
     }
 
+    /// Every painted cell of a footer hint, and no other cell, is that hint,
+    /// after wide characters and on a terminal too narrow for them all.
+    #[test]
+    fn a_painted_footer_hint_is_its_target() {
+        let mut app = app_on(ViewMode::DirectoryTree);
+        app.directory_tree_mut().open();
+        app.directory_tree_mut().input_mut().set("中文");
+        for (width, expected) in [
+            (80, vec!["Enter:apply", "Esc:cancel", "Ctrl+f:diffs only"]),
+            (45, vec!["Enter:apply", "Esc:cancel"]),
+        ] {
+            let area = Rect { width, ..AREA };
+            crate::view::prepare_frame(&mut app, area);
+            let screen = crate::view::assemble(&app);
+            let mut terminal = Terminal::new(TestBackend::new(width, area.height)).unwrap();
+            terminal.draw(|f| crate::ui::draw(f, &screen)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let mut painted: Vec<(Hint, String)> = Vec::new();
+            for at in area.positions() {
+                let Some(HitTarget::Hint(hint @ Hint::Press(_))) =
+                    hit_test(&screen, area, at.x, at.y)
+                else {
+                    continue;
+                };
+                match painted.last_mut() {
+                    Some((last, text)) if *last == hint => text.push_str(buffer[at].symbol()),
+                    _ => painted.push((hint, buffer[at].symbol().to_string())),
+                }
+            }
+            let labels: Vec<_> = painted.iter().map(|(_, text)| text.as_str()).collect();
+            assert_eq!(labels, expected, "at width {width}");
+        }
+    }
+
     /// Every painted cell of a choice chip, and no other cell, picks that
     /// choice, on one row or wrapped onto several.
     #[test]

@@ -151,9 +151,8 @@ pub struct App {
     config: ConfigState,
     palette: PaletteState,
     confirm_modal: Option<ConfirmModal>,
-    /// When a click could last have put something clickable under the pointer;
-    /// see [`App::click_guarded`].
-    popup_shown_at: Option<Instant>,
+    /// When [`App::guard_clicks`] was last called.
+    clicks_guarded_at: Option<Instant>,
     /// The cell the mouse was last over, `None` until it moves.
     pointer: Option<ratatui::layout::Position>,
     /// Transient status toast: (message, is_error, created_at)
@@ -223,7 +222,7 @@ impl App {
             config: ConfigState::default(),
             palette: PaletteState::default(),
             confirm_modal: None,
-            popup_shown_at: None,
+            clicks_guarded_at: None,
             pointer: None,
             status_message,
             directory_tree: DirectoryTreeState::default(),
@@ -652,7 +651,6 @@ impl App {
     pub(crate) fn open_exclusion_editor(&mut self) {
         self.config
             .open_exclusion_editor(self.settings.saved().global_exclusions.clone());
-        self.guard_clicks();
     }
 
     /// Save `rules` as the global exclusions and close the editor, unless a
@@ -1169,10 +1167,10 @@ impl App {
         self.guard_clicks();
     }
 
-    /// Ignore clicks on the popup just shown for a moment, so the second half
-    /// of a double-click cannot press a button that appeared under it.
+    /// Ignore left clicks for a moment, so the second half of a double-click
+    /// cannot press what the first half, or a new dialog, put under it.
     pub(crate) fn guard_clicks(&mut self) {
-        self.popup_shown_at = Some(Instant::now());
+        self.clicks_guarded_at = Some(Instant::now());
     }
 
     /// Follow the mouse, so the frame can mark the button under it.
@@ -1185,16 +1183,16 @@ impl App {
         self.pointer.filter(|_| self.settings.mouse())
     }
 
-    /// Whether a popup is too new for a click on it to have been aimed at it.
+    /// Whether what is on screen is too new for a click to have been aimed at it.
     pub(crate) fn click_guarded(&self) -> bool {
-        self.popup_shown_at
-            .is_some_and(|shown| shown.elapsed() < DOUBLE_CLICK)
+        self.clicks_guarded_at
+            .is_some_and(|at| at.elapsed() < DOUBLE_CLICK)
     }
 
     /// Let clicks through at once, for tests that do not wait out the guard.
     #[cfg(test)]
     pub(crate) fn lift_click_guard(&mut self) {
-        self.popup_shown_at = None;
+        self.clicks_guarded_at = None;
     }
 
     /// Open a yes/no confirmation with a single body line, for tests that need
