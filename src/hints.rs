@@ -224,7 +224,7 @@ pub fn footer_row<'a>(row: &FooterRow<'a>, view: &FooterView<'a>, width: usize) 
                 line = build(actions, true, false);
             }
             let mut shown = actions.len();
-            while line.width() > width && !actions.is_empty() {
+            while line.width() > width {
                 line = build(&actions[..shown], false, false);
                 if shown == 0 {
                     break;

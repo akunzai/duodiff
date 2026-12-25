@@ -997,11 +997,16 @@ fn change_actions(app: &App) -> Vec<(Command, &'static str)> {
 /// filter is typed, when these keys go into the query.
 fn tree_actions(app: &App) -> Vec<(Command, &'static str)> {
     let tree = app.directory_tree();
-    if app.inline_panel_focused() {
-        return change_actions(app);
-    }
     if tree.active() {
         return Vec::new();
+    }
+    if app.inline_panel_focused() {
+        // Saving shares this row: one of its own would come and go with
+        // focus, and its height can be what the panel no longer fits by.
+        let mut actions = vec![(Command::SaveStaged, "Save"), (Command::UndoStaged, "Undo")];
+        actions.extend(CHANGE_ACTIONS);
+        actions.retain(|(command, _)| crate::commands::can_run(app, *command));
+        return actions;
     }
     // A filtered list is flat, with no row to expand, and its own footer row
     // already names the key that edits the filter.
@@ -1025,7 +1030,7 @@ fn tree_actions(app: &App) -> Vec<(Command, &'static str)> {
 }
 
 /// The Directory Tree's footer, top to bottom: toast, the selected row's
-/// detail, the filter, the summary, the Inline panel's staged edits, the row's
+/// detail, the filter, the summary, the row's
 /// actions and Command Palette hint or scan progress, and the update notice.
 pub(crate) fn tree_footer_rows(app: &App) -> Vec<FooterRow<'_>> {
     let tree = app.directory_tree();
@@ -1050,10 +1055,6 @@ pub(crate) fn tree_footer_rows(app: &App) -> Vec<FooterRow<'_>> {
     }
     if let Some(summary) = tree.tree_summary() {
         rows.push(FooterRow::Summary(summary));
-    }
-    // The Inline panel's staged edits need the same way out as File Diff's.
-    if app.inline_panel_focused() {
-        rows.extend(staged_row(app));
     }
     rows.push(if app.scan().in_progress() {
         FooterRow::Scanning {
@@ -1361,6 +1362,48 @@ mod tests {
         assert!(!tree_footer_rows(&app)
             .iter()
             .any(|row| matches!(row, FooterRow::Detail(_))));
+    }
+
+    /// With staged edits, focusing the Inline panel leaves the footer as tall
+    /// as it was, so focus cannot cost the panel the room it needs; and its
+    /// keys are not offered while a filter is typed.
+    #[test]
+    fn the_inline_panels_actions_share_the_palette_row() {
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        std::fs::write(left.path().join("a.txt"), "L1\nsame\nL2\n").unwrap();
+        std::fs::write(right.path().join("a.txt"), "R1\nsame\nR2\n").unwrap();
+        let mut app = App::new(left.path().into(), right.path().into());
+        app.directory_tree_mut().set_flat_rows(vec![FlatRow {
+            left: Some(crate::test_support::file_info(false)),
+            right: Some(crate::test_support::file_info(false)),
+            ..crate::test_support::flat_row("a.txt")
+        }]);
+        app.apply_filter();
+        app.toggle_inline_file_diff();
+        app.prepare_tree_viewport(20, true);
+        app.sync_inline_file_diff();
+        app.finish_file_diff_load();
+        app.stage_hunk_at_cursor(crate::diff_view::staging::HunkCopyDirection::LeftToRight)
+            .unwrap();
+        let labels = |app: &App| -> Vec<&str> {
+            tree_actions(app)
+                .into_iter()
+                .map(|(_, label)| label)
+                .collect()
+        };
+
+        let unfocused = tree_footer_rows(&app).len();
+        app.focus_inline_panel();
+        assert!(app.inline_panel_focused());
+        assert_eq!(tree_footer_rows(&app).len(), unfocused);
+        assert_eq!(
+            labels(&app),
+            ["Save", "Undo", "Next", "Prev", "Hunk←", "Hunk→"]
+        );
+
+        app.directory_tree_mut().open();
+        assert!(labels(&app).is_empty());
     }
 
     #[test]

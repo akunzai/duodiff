@@ -670,6 +670,35 @@ mod tests {
         assert_eq!(diff.scroll(), 0);
     }
 
+    /// The clicked line counts wrapped rows and what is scrolled off the top.
+    #[test]
+    fn select_hunk_at_finds_the_hunk_painted_there() {
+        let mut diff = FileDiffState::default();
+        diff.set_wrap(true);
+        diff.set_text_frame(4, 10);
+        // Painted on lines 0-2, 3, 4-6, 7, 8, 9, 10.
+        diff.set_rows(vec![
+            equal_row(&"x".repeat(30)),
+            deleted_row("one"),
+            equal_row(&"y".repeat(30)),
+            deleted_row("two"),
+            equal_row("z"),
+            equal_row("z"),
+            equal_row("z"),
+        ]);
+        diff.set_scroll(2);
+
+        diff.select_hunk_at(5);
+        assert_eq!(diff.active_hunk_rows(), Some(3..4));
+        diff.select_hunk_at(1);
+        assert_eq!(diff.active_hunk_rows(), Some(1..2));
+        for outside in [0, 3, 99] {
+            diff.select_hunk_at(outside);
+            assert_eq!(diff.active_hunk_rows(), Some(1..2), "line {outside}");
+        }
+        assert_eq!(diff.scroll(), 2, "nothing scrolled");
+    }
+
     #[test]
     fn test_jump_to_next_and_prev_change() {
         use crate::diff_view::{DiffLine, DiffRow};

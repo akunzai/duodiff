@@ -383,8 +383,9 @@ fn target_under<B: ratatui::backend::Backend>(
 }
 
 /// Handle a mouse event. A left click that puts something else under the
-/// pointer, or changes what a click there means, swallows the next one if it follows at once: that is the rest of a double-click, not
-/// aimed at what just appeared.
+/// pointer, or changes what a click there means, swallows the next one if it
+/// follows at once: that is the rest of a double-click, not aimed at what just
+/// appeared.
 pub async fn handle_mouse_with_commands<B: ratatui::backend::Backend>(
     mouse: MouseEvent,
     app: &mut App,
@@ -515,7 +516,7 @@ where
             Some(HitTarget::TreeMarker(idx)) => {
                 app.leave_inline_panel();
                 if app.directory_tree_mut().select_row_at(idx)
-                    && !app.directory_tree_mut().note_click(idx)
+                    && !app.directory_tree_mut().note_click(idx, true)
                 {
                     toggle_selected_directory(app, terminal, commands)?;
                 }
@@ -523,7 +524,7 @@ where
             Some(HitTarget::TreeRow(idx)) => {
                 app.leave_inline_panel();
                 if app.directory_tree_mut().select_row_at(idx)
-                    && app.directory_tree_mut().note_click(idx)
+                    && app.directory_tree_mut().note_click(idx, false)
                 {
                     let row = app.selected_row().unwrap();
                     let command = if !row.is_dir() {
@@ -1971,8 +1972,6 @@ mod tests {
         let beside = ratatui::layout::Position::new(marker.x + 2, marker.y);
         press_at(beside, &mut app, &mut terminal, &mut commands).await;
         assert_eq!(listed(&app), all);
-        // Well after that click, which would else make this a double-click.
-        app.directory_tree_mut().forget_click();
 
         double_click_text("▾ ", &mut app, &mut terminal, &mut commands).await;
         let collapsed = listed(&app);
@@ -2071,7 +2070,8 @@ mod tests {
                 "inline: {inline}"
             );
 
-            click_text("s save", &mut app, &mut terminal, &mut commands).await;
+            let save = if inline { "s Save" } else { "s save" };
+            click_text(save, &mut app, &mut terminal, &mut commands).await;
             assert!(app.confirm_modal().is_some(), "inline: {inline}");
         }
     }

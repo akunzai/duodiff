@@ -1024,7 +1024,8 @@ pub fn hit_test(screen: &ScreenView<'_>, area: Rect, column: u16, row: u16) -> O
 }
 
 /// The cells of the button painted at `at`: the key hint, dialog choice, close
-/// button, disclosure marker, or link a click there would press. List rows are not buttons.
+/// button, disclosure marker, or link a click there would press. List rows are
+/// not buttons.
 pub fn button_at(screen: &ScreenView<'_>, area: Rect, at: Position) -> Option<Rect> {
     let target = hit_test(screen, area, at.x, at.y).filter(|target| {
         matches!(
