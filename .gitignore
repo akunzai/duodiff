@@ -1,1 +1,6 @@
 /target/
+
+# Local Project Agent Directories
+.agents/*
+!.agents/skills.json
+.claude/
